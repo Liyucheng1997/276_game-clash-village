@@ -2,109 +2,99 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="application-version" content="1.1.0">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<title>部落冲突 · Clash Village</title>
-<link rel="stylesheet" href="css/style.css?v=1.1.0">
-<link rel="stylesheet" href="css/classic.css?v=1.1.0">
+<meta name="application-version" content="2.0.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>部落冲突 · 云上纪元</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2l12 5v9c0 8-6 12-12 14C10 28 4 24 4 16V7z' fill='%23ffb52e' stroke='%23231a3a' stroke-width='2'/><path d='M16 9l2 5 5 .3-4 3.300 1.400 5-4.400-2.900-4.400 2.900 1.400-5-4-3.300 5-.3z' fill='%23231a3a'/></svg>">
+<link rel="stylesheet" href="css/style.css?v=2.0.0">
 </head>
 <body>
+<div id="boot"><div class="boot-in"><h1>部落冲突</h1><p>云上纪元</p><div class="boot-bar"><i id="boot-fill"></i></div><span id="boot-tip">正在搭建浮岛</span></div></div>
 <canvas id="game"></canvas>
+<div id="float-layer"></div>
+<div id="vignette"></div>
 
-<!-- 顶部 HUD -->
-<div id="hud-top">
-  <div class="res-group">
-    <div class="res-bar gold" title="金币">
-      <span class="res-icon">🪙</span>
-      <div class="res-fill-wrap"><div class="res-fill" id="gold-fill"></div></div>
-      <span class="res-num" id="gold-num">0</span>
-    </div>
-    <div class="res-bar elixir" title="圣水">
-      <span class="res-icon">💧</span>
-      <div class="res-fill-wrap"><div class="res-fill" id="elixir-fill"></div></div>
-      <span class="res-num" id="elixir-num">0</span>
-    </div>
-    <div class="res-bar gems" title="宝石">
-      <span class="res-icon">💎</span>
-      <span class="res-num" id="gem-num">0</span>
-    </div>
+<!-- 村庄 HUD -->
+<div id="hud">
+  <div id="player">
+    <div class="lv"><span id="level-num">1</span></div>
+    <div class="who"><strong>首领的浮岛</strong><div class="xp"><i id="xp-fill"></i></div><div class="tro"><i class="ic ic-trophy"></i><span id="trophy-num">0</span></div></div>
   </div>
-  <div class="right-group">
-    <div class="badge" id="trophy-badge" title="奖杯">🏆 <span id="trophy-num">0</span></div>
-    <div class="badge" id="level-badge" title="经验等级">⭐ <span id="level-num">1</span></div>
-    <button class="icon-btn" id="btn-sound" title="声音">🔊</button>
+  <div id="quests"></div>
+  <div id="top-mid">
+    <button class="chip" id="chip-builder"><i class="ic ic-hammer"></i><span id="builder-num">2/2</span><small>工人</small></button>
+    <button class="chip" id="chip-th"><i class="ic ic-town_hall"></i><span id="town-level">6</span><small>大本营</small></button>
+    <div id="builder-jobs"></div>
+  </div>
+  <div id="res">
+    <div class="rb gold"><div class="fill" id="gold-fill"></div><span id="gold-num">0</span><small id="cap-gold"></small><i class="ic ic-gold"></i></div>
+    <div class="rb elixir"><div class="fill" id="elixir-fill"></div><span id="elixir-num">0</span><small id="cap-elixir"></small><i class="ic ic-elixir"></i></div>
+    <div class="rb gems"><span id="gem-num">0</span><i class="ic ic-gems"></i></div>
+  </div>
+  <div id="modes">
+    <button class="mode m-raid" id="btn-attack"><i class="ic ic-shield"></i><b>进攻</b></button>
+    <button class="mode m-exp" id="btn-exped"><i class="ic ic-airship"></i><b>天空远征</b><small id="exp-sub">组建部队出航</small></button>
+    <button class="mode m-night" id="btn-night"><i class="ic ic-moon"></i><b>血月守夜</b><small id="night-sub">第 1 夜</small></button>
+  </div>
+  <div id="dock">
+    <button class="dk" id="btn-army"><i class="ic ic-barbarian"></i><b>部队</b></button>
+    <button class="dk" id="btn-hero"><i class="ic ic-chief"></i><b>英雄</b></button>
+    <button class="dk" id="btn-shop"><i class="ic ic-builder_hut"></i><b>建造</b></button>
   </div>
 </div>
-
-<!-- 建筑工人状态 -->
-<div id="builder-bar">
-  <div class="badge" id="builder-badge">👷 <span id="builder-num">2/2</span></div>
-  <div id="builder-jobs"></div>
+<div id="tools">
+  <button id="btn-home" title="回到中心 (空格)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg></button>
+  <button id="btn-rot" title="旋转视角 (Q / E)"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.500-5.800M20 3v4.500h-4.500"/></svg></button>
+  <button id="btn-zoom-in" title="放大"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="btn-zoom-out" title="缩小"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button id="btn-help" title="设置"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
 </div>
 
-<!-- 底部按钮 -->
-<div id="hud-bottom">
-  <button class="big-btn" id="btn-army"><span class="bb-icon">⚔️</span><span>部队</span></button>
-  <button class="big-btn" id="btn-shop"><span class="bb-icon">🛒</span><span>商店</span></button>
-  <button class="big-btn attack" id="btn-attack"><span class="bb-icon">🔥</span><span>进攻！</span></button>
-</div>
+<!-- 建筑面板 -->
+<div id="panel-building" class="sheet hidden"><div class="sh-icon" id="pb-icon"></div><div class="sh-body"><div class="sh-title"><span id="pb-name"></span><button class="x" data-close="panel-building" aria-label="关闭"></button></div><div id="pb-desc"></div><div id="pb-stats"></div><div id="pb-actions" class="acts"></div></div></div>
 
-<!-- 建筑信息面板 -->
-<div id="panel-building" class="panel hidden">
-  <div class="panel-title"><span id="pb-name">建筑</span><button class="close-x" data-close="panel-building">✕</button></div>
-  <div id="pb-stats" class="pb-stats"></div>
-  <div id="pb-actions" class="pb-actions"></div>
-</div>
+<!-- 弹窗 -->
+<div id="panel-shop" class="modal hidden"><header><h2>建造</h2><div class="tabs" id="shop-tabs"></div><button class="x" data-close="panel-shop" aria-label="关闭"></button></header><div class="grid" id="shop-grid"></div></div>
+<div id="panel-army" class="modal hidden"><header><h2>部队</h2><div class="tabs" id="army-tabs"></div><button class="x" data-close="panel-army" aria-label="关闭"></button></header><div class="body" id="army-content"></div></div>
+<div id="panel-hero" class="modal hidden"><header><h2>英雄</h2><button class="x" data-close="panel-hero" aria-label="关闭"></button></header><div class="body" id="hero-content"></div></div>
+<div id="panel-exped" class="modal wide hidden"><header><h2>天空远征</h2><button class="x" data-close="panel-exped" aria-label="关闭"></button></header><div class="body" id="exped-content"></div></div>
+<div id="panel-night" class="modal small hidden"><header><h2>血月守夜</h2><button class="x" data-close="panel-night" aria-label="关闭"></button></header><div class="body" id="night-content"></div></div>
+<div id="panel-settings" class="modal small hidden"><header><h2>设置</h2><button class="x" data-close="panel-settings" aria-label="关闭"></button></header><div class="body" id="settings-content"></div></div>
 
-<!-- 商店 -->
-<div id="panel-shop" class="panel modal hidden">
-  <div class="panel-title"><span>🛒 商店</span><button class="close-x" data-close="panel-shop">✕</button></div>
-  <div class="shop-tabs" id="shop-tabs"></div>
-  <div class="shop-grid" id="shop-grid"></div>
-</div>
-
-<!-- 部队面板 -->
-<div id="panel-army" class="panel modal hidden">
-  <div class="panel-title"><span>⚔️ 部队</span><button class="close-x" data-close="panel-army">✕</button></div>
-  <div id="army-content"></div>
-</div>
-
-<!-- 进攻确认 / 搜索 -->
-<div id="panel-search" class="panel modal hidden">
-  <div class="panel-title"><span>🔥 进攻</span><button class="close-x" data-close="panel-search">✕</button></div>
-  <div id="search-content"></div>
-</div>
+<!-- 侦察 -->
+<div id="scout" class="hidden"><div id="scout-info"></div><div class="acts" id="scout-acts"></div></div>
 
 <!-- 战斗 HUD -->
 <div id="battle-hud" class="hidden">
-  <div id="battle-top">
-    <div class="battle-stat"><span id="battle-timer">3:00</span></div>
-    <div class="battle-stat">💥 <span id="battle-percent">0%</span></div>
-    <div class="battle-stars" id="battle-stars">☆☆☆</div>
-    <div class="battle-stat loot">🪙 <span id="battle-loot-gold">0</span></div>
-    <div class="battle-stat loot">💧 <span id="battle-loot-elixir">0</span></div>
-    <button class="small-btn danger" id="btn-end-battle">投降</button>
-  </div>
+  <div id="battle-top"><div id="bt-main"><span id="battle-timer">3:00</span><div id="battle-stars"><i></i><i></i><i></i></div><span id="battle-percent">0%</span></div><div id="bt-loot"><span><i class="ic ic-gold"></i><b id="battle-loot-gold">0</b></span><span><i class="ic ic-elixir"></i><b id="battle-loot-elixir">0</b></span></div></div>
+  <div id="bt-right"><button class="btn mini" id="btn-speed">1×</button><button class="btn mini red" id="btn-end-battle">撤退</button></div>
+  <div id="orders"><div id="zeal"><i id="zeal-fill"></i><b>战意</b><span id="zeal-num">0</span></div><div class="row"><button class="ord" id="ord-rally" title="快捷键 F"><i class="ic ic-shield"></i><b>集火</b><small>15</small></button><button class="ord" id="ord-drop" title="快捷键 G"><i class="ic ic-airship"></i><b>空投</b><small>50</small></button></div></div>
+  <div id="skills"></div>
   <div id="deploy-bar"></div>
+  <div id="battle-hint"></div>
 </div>
-
-<!-- 战斗结算 -->
-<div id="panel-result" class="panel modal hidden">
-  <div class="panel-title"><span id="result-title">战斗结束</span></div>
-  <div id="result-content"></div>
-</div>
-
+<div id="wave-banner"></div>
+<div id="star-pop"></div>
+<div id="panel-perk" class="overlay hidden"></div>
+<div id="panel-result" class="overlay hidden"></div>
 <div id="toast-wrap"></div>
-<div id="confirm-wrap" class="hidden"></div>
+<div id="confirm-wrap" class="overlay hidden"></div>
 
-<script src="js/data.js?v=1.1.0"></script>
-<script src="js/sfx.js?v=1.1.0"></script>
-<script src="js/state.js?v=1.1.0"></script>
-<script src="js/enemy.js?v=1.1.0"></script>
-<script src="js/battle.js?v=1.1.0"></script>
-<script src="js/render.js?v=1.1.0"></script>
-<script src="js/ui.js?v=1.1.0"></script>
-<script src="js/main.js?v=1.1.0"></script>
-<script src="js/classic.js?v=1.1.0"></script>
+<script src="js/vendor/three.bundle.js?v=2.0.0"></script>
+<script src="js/data.js?v=2.0.0"></script>
+<script src="js/sfx.js?v=2.0.0"></script>
+<script src="js/gfx/core.js?v=2.0.0"></script>
+<script src="js/gfx/buildings.js?v=2.0.0"></script>
+<script src="js/gfx/units.js?v=2.0.0"></script>
+<script src="js/gfx/world.js?v=2.0.0"></script>
+<script src="js/gfx/fx.js?v=2.0.0"></script>
+<script src="js/state.js?v=2.0.0"></script>
+<script src="js/enemy.js?v=2.0.0"></script>
+<script src="js/battle.js?v=2.0.0"></script>
+<script src="js/modes.js?v=2.0.0"></script>
+<script src="js/render.js?v=2.0.0"></script>
+<script src="js/icons.js?v=2.0.0"></script>
+<script src="js/ui.js?v=2.0.0"></script>
+<script src="js/main.js?v=2.0.0"></script>
 </body>
 </html>

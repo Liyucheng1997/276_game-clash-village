@@ -1,845 +1,163 @@
-// ============ 等距渲染器 ============
-const TILE_W = 52, TILE_H = 26;
-const HW = TILE_W / 2, HH = TILE_H / 2;
-
+// ============ 渲染总控：镜头、场景同步、拾取、战斗表现 ============
+const QUALITY = {
+  high: { shadow: 4096, grass: 52000, puffs: 330, particles: 2600, ao: true, bloom: true, dpr: 1.75, lights: 5 },
+  mid:  { shadow: 2048, grass: 26000, puffs: 330, particles: 2600, ao: false, bloom: true, dpr: 1.25, lights: 5 },
+  low:  { shadow: 1024, grass: 7000, puffs: 160, particles: 1200, ao: false, bloom: false, dpr: 1, lights: 5 },
+};
 const Render = {
-  canvas: null, ctx: null,
-  cam: { x: 0, y: 0, scale: 1 },
-  shakeAmt: 0,
-  particles: [],
-  floaters: [],
-  bolts: [],       // 闪电特效
-  tracers: [],     // 部队远程弹道
-  placement: null, // {type, x, y, valid} 放置模式
-  selectedBuilding: null,
-  redPath: null,   // 战斗禁区
+  views: new Map(), sceneKey: null, selectedBuilding: null, placement: null, previewEnemy: null, rallyOn: false, time: 0,
+  cam: { x: 0, z: 0, dist: 90, yaw: Math.PI / 4, pitch: 0.72, tx: 0, tz: 0, tdist: 90, tyaw: Math.PI / 4 },
 
   init(canvas) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.resize();
-    window.addEventListener('resize', () => this.resize());
-    // 居中
-    const c = this.iso(GRID / 2, GRID / 2);
-    this.cam.scale = Math.min(1.2, Math.max(0.6, window.innerWidth / 1400));
-    this.cam.x = canvas.width / 2 - c.x * this.cam.scale;
-    this.cam.y = canvas.height / 2 - c.y * this.cam.scale;
+    this.canvas = canvas; const q0 = localStorage.getItem('clash_quality') || 'auto'; this.qMode = q0; this.qKey = q0 === 'auto' ? (innerWidth < 760 ? 'low' : 'high') : q0; const q = this.q = { ...QUALITY.high };
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }); r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.toneMapping = THREE.NeutralToneMapping; r.outputColorSpace = THREE.SRGBColorSpace;
+    this.scene = new THREE.Scene(); this.camera = new THREE.PerspectiveCamera(24, 1, 8, 420); GFX.init(); World.init(this.scene, r, q); FX.init(this.scene, this.camera, q);
+    this.root = new THREE.Group(); this.scene.add(this.root); this.units = new UnitField(this.scene); this.wallRoot = new THREE.Group(); this.root.add(this.wallRoot); this.ray = new THREE.Raycaster(); this.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this.lights = Array.from({ length: q.lights }, () => { const l = new THREE.PointLight(0xffa858, 0, 13, 1.7); this.scene.add(l); return l; });
+    this.bubbles = {}; for (const n of ['coin', 'drop']) { const m = new THREE.InstancedMesh(Models.nature(n), GFX.mats.solid, 24); m.count = 0; m.frustumCulled = false; this.scene.add(m); this.bubbles[n] = m; }
+    this.selRing = FX.aura(0xffffff, 2); this.selRing.visible = false; this.rangeRing = FX.aura(0xffe9a8, 2); this.rangeRing.visible = false; this.heroRing = FX.aura(0x6fe0ff, 1); this.heroRing.visible = false; this.auras = []; this.portals = []; this.ghost = null;
+    this.pad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x6dff7a, transparent: true, opacity: 0.4, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 })); this.pad.position.y = 0.06; this.pad.visible = false; this.scene.add(this.pad);
+    // 后期
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 }); this.composer = new THREE.EffectComposer(r, rt); this.rp = new THREE.RenderPass(this.scene, this.camera); this.ao = new THREE.N8AOPass(this.scene, this.camera, 4, 4); this.ao.beautyRenderTarget.samples = 4; Object.assign(this.ao.configuration, { aoRadius: 1.5, distanceFalloff: 0.8, intensity: 3.0, aoSamples: 12, denoiseSamples: 6, denoiseRadius: 8, halfRes: true, gammaCorrection: false }); this.ao.configuration.color.set(0x1a1430);
+    this.bloom = new THREE.UnrealBloomPass(new THREE.Vector2(4, 4), 0.3, 0.55, 1.0); this.composer.addPass(this.rp); this.composer.addPass(this.ao); this.composer.addPass(this.bloom); this.composer.addPass(new THREE.OutputPass());
+    this.setQuality(this.qKey); addEventListener('resize', () => { this.resize(); this.center(); }); this.resize(); this.center(true); this.life = []; this.frameAvg = 16; this.slow = 0;
   },
-  resize() {
-    this.canvas.width = window.innerWidth;
-    this.canvas.height = window.innerHeight;
+  setQuality(k) { this.qKey = k; const q = this.q = QUALITY[k]; World.grass.geometry.instanceCount = q.grass; World.puffs.count = q.puffs; const s = World.sun.shadow; if (s.mapSize.x !== q.shadow) { s.mapSize.setScalar(q.shadow); if (s.map) { s.map.dispose(); s.map = null; } } for (const g of Object.values(World.flora)) for (const m of g.children) if (m !== World.flowers.grass?.m && m !== World.flowers.autumn?.m) m.castShadow = q.shadow > 1024; this.ao.enabled = q.ao; this.rp.enabled = !q.ao; this.bloom.enabled = q.bloom; this.resize(); },
+  resize() { const w = innerWidth, h = innerHeight, d = Math.min(devicePixelRatio || 1, this.q.dpr); this.W = w; this.H = h; this.renderer.setPixelRatio(d); this.renderer.setSize(w, h); this.composer.setPixelRatio(d); this.composer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); FX.uAsp.value = w / h; },
+
+  // ---------- 镜头 ----------
+  center(now) { const c = this.cam, a = innerWidth / innerHeight; const o = this.previewEnemy ? 6 : Battle.active ? 3.4 : 1; c.tx = o * Math.sin(c.tyaw) * 1.414; c.tz = o * Math.cos(c.tyaw) * 1.414; c.tdist = this.fit = a > 1 ? clamp(165 / Math.min(a, 1.8), 88, 125) : clamp(66 / a, 96, 140); if (now) { c.x = c.tx; c.z = c.tz; c.dist = c.tdist * 1.45; } },
+  zoomAt(sx, sy, f) { const c = this.cam, a = this.toGround(sx, sy), d = clamp(c.tdist / f, 22, 140), k = 1 - d / c.tdist; if (a && f > 1) { c.tx += (a.x - c.tx) * k; c.tz += (a.z - c.tz) * k; } c.tdist = d; this.clampCam(); },
+  clampCam() { const c = this.cam; c.tx = clamp(c.tx, -24, 24); c.tz = clamp(c.tz, -24, 24); },
+  pan(dx, dy) { const c = this.cam, k = c.dist * Math.tan(this.camera.fov * Math.PI / 360) * 2 / this.H, s = Math.sin(c.yaw), o = Math.cos(c.yaw), f = dy * k / Math.sin(c.pitch), r = dx * k; c.tx -= r * o + f * s; c.tz -= -r * s + f * o; c.x -= r * o + f * s; c.z -= -r * s + f * o; this.clampCam(); c.x = clamp(c.x, -24, 24); c.z = clamp(c.z, -24, 24); },
+  rotate(a) { this.cam.tyaw += a; },
+  look(gx, gy, dist) { this.cam.tx = gx - HALF; this.cam.tz = gy - HALF; if (dist) this.cam.tdist = dist; this.clampCam(); },
+  updateCam(dt) {
+    const c = this.cam, k = 1 - Math.exp(-dt * 7); c.x = lerp(c.x, c.tx, k); c.z = lerp(c.z, c.tz, k); c.dist = lerp(c.dist, c.tdist, 1 - Math.exp(-dt * 5)); c.yaw = lerp(c.yaw, c.tyaw, k); c.pitch = lerp(0.56, 0.74, smooth(26, 78, c.dist)); const s = FX.shakeAmt, j = () => (Math.random() - 0.5) * s * 1.1, h = Math.cos(c.pitch) * c.dist; this.camera.position.set(c.x + Math.sin(c.yaw) * h + j(), Math.sin(c.pitch) * c.dist + j(), c.z + Math.cos(c.yaw) * h + j()); this.camera.lookAt(c.x + j() * 0.3, 0.6, c.z + j() * 0.3); this.camera.updateMatrixWorld(); this.scene.fog.near = c.dist + 14; this.scene.fog.far = c.dist + 175;
+  },
+  toRay(sx, sy) { this.ray.setFromCamera(new THREE.Vector2(sx / this.W * 2 - 1, -(sy / this.H) * 2 + 1), this.camera); return this.ray; },
+  toGround(sx, sy) { return this.toRay(sx, sy).ray.intersectPlane(this.plane, new THREE.Vector3()); },
+  screenToGrid(sx, sy) { const p = this.toGround(sx, sy) || { x: 999, z: 999 }; return { gx: p.x + HALF, gy: p.z + HALF }; },
+  gridToScreen(gx, gy, h = 0) { const v = new THREE.Vector3(gx - HALF, h, gy - HALF).project(this.camera); return { x: (v.x + 1) / 2 * this.W, y: (1 - v.y) / 2 * this.H }; },
+  pick(sx, sy) { // 命中看得见的模型，而不是脚下的格子
+    const r = this.toRay(sx, sy), list = []; for (const v of this.views.values()) if (!v.dead) list.push(...v.hit); list.push(...this.wallRoot.children); if (!Battle.active && !this.previewEnemy) list.push(World.ship.children[0], World.dock.children[0]);
+    const h = r.intersectObjects(list, false)[0], g = this.screenToGrid(sx, sy); if (!h) return g; if (h.object.parent === World.ship || h.object.parent === World.dock) return { ...g, ship: true }; if (h.object.userData.walls) return { ...g, b: h.object.userData.walls[h.object.userData.map ? h.object.userData.map[h.instanceId] : h.instanceId] }; return { ...g, b: h.object.userData.view.b, o: h.object.userData.view.o };
   },
 
-  iso(gx, gy) { return { x: (gx - gy) * HW, y: (gx + gy) * HH }; },
-  screenToGrid(sx, sy) {
-    const wx = (sx - this.cam.x) / this.cam.scale;
-    const wy = (sy - this.cam.y) / this.cam.scale;
-    return { gx: (wx / HW + wy / HH) / 2, gy: (wy / HH - wx / HW) / 2 };
+  // ---------- 场景同步 ----------
+  makeView(b, isO) {
+    const G = new THREE.Group(), v = { b: isO ? null : b, o: isO ? b : null, G, hit: [], movers: [], t: Math.random() * 9, pop: 0, dead: false, key: isO ? b.key : b.type + '|' + b.level }; const size = isO ? b.size : BUILDINGS[b.type].size;
+    if (isO) { const m = new THREE.Mesh(Models.nature(b.key, 1 + (b.id || 0) % 3), b.key === 'gembox' ? GFX.mats.solid : b.key === 'rock' ? GFX.mats.stone : GFX.mats.nature); m.rotation.y = b.key === 'gembox' ? 0.6 : (b.id || 1) * 1.7; if (b.size > 1) m.scale.setScalar(1.12); G.add(m); v.hit.push(m); if (b.key.startsWith('tree')) m.customDepthMaterial = GFX.mats.swayDepth; }
+    else {
+      const M = v.M = Models.building(b.type, Math.max(1, b.level)), add = (geo, mat, parent) => { const m = new THREE.Mesh(geo, mat); parent.add(m); return m; }; v.hit.push(add(M.geo, GFX.mats.solid, G));
+      for (const q of M.movers) { const g = new THREE.Group(); g.position.set(...q.at); const m = add(q.geo, GFX.mats.solid, g); m.castShadow = m.receiveShadow = true; v.hit.push(m); G.add(g); v.movers.push({ g, kind: q.kind, at: q.at }); } if (M.glass) { const gl = add(M.glass, GFX.mats.glass, G); gl.renderOrder = 1; }
+    }
+    for (const m of v.hit) { m.castShadow = m.receiveShadow = true; m.userData.view = v; } v.size = size; this.root.add(G); return v;
+  },
+  dropView(v) { this.root.remove(v.G); if (v.rub) this.root.remove(v.rub); if (v.scaf) this.root.remove(v.scaf); },
+  reset() { for (const v of this.views.values()) this.dropView(v); this.views.clear(); this.wallSig = null; FX.clear(); this.groundSig = null; },
+  current() { return Battle.active ? { key: 'battle', bs: Battle.buildings, os: Battle.enemy.obstacles || [], biome: Battle.enemy.biome || 'grass' } : this.previewEnemy ? { key: 'prev', bs: this.previewEnemy.buildings, os: this.previewEnemy.obstacles, biome: this.previewEnemy.biome } : { key: 'home', bs: Game.state.buildings, os: Game.state.obstacles, biome: 'grass' }; },
+  sync(dt) {
+    const S0 = this.current(), src = Battle.active ? Battle.enemy : this.previewEnemy || Game.state; if (src !== this.src || Battle.active !== this.wasB) { const same = this.src === src; this.src = src; this.wasB = Battle.active; if (!same || Battle.mode === 'night' || Battle.active) this.reset(); World.setBiome(S0.biome); World.dock.visible = World.ship.visible = !Battle.active && !this.previewEnemy; }
+    const seen = new Set(), walls = []; let sig = '';
+    for (const b of S0.bs) { if (b.type === 'wall') { if (!b.destroyed) { walls.push(b); } sig += b.destroyed ? '' : b.x + ',' + b.y + ':' + b.level + ';'; continue; } seen.add(b.id); let v = this.views.get(b.id); const key = b.type + '|' + b.level; if (!v || v.key !== key || v.b !== b) { const pop = v && v.key !== key; if (v) this.dropView(v); v = this.makeView(b); this.views.set(b.id, v); if (pop) v.pop = 1; } this.updateView(v, b, dt); }
+    for (const o of S0.os) { const id = 'o' + (o.id ?? o.x * 40 + o.y); seen.add(id); let v = this.views.get(id); if (!v) { v = this.makeView(o, 1); this.views.set(id, v); v.G.position.set(o.x + o.size / 2 - HALF, 0, o.y + o.size / 2 - HALF); } v.o = o; if (o.clearing) v.G.rotation.z = Math.sin(this.time * 18) * 0.03; }
+    for (const [id, v] of this.views) if (!seen.has(id)) { this.dropView(v); this.views.delete(id); }
+    const gs = S0.key + S0.bs.length + S0.bs.map(b => b.type === 'wall' ? '' : b.x * 41 + b.y).join() + sig.length; if (gs !== this.groundSig && !Main.dragBuilding) { this.groundSig = gs; if (!Battle.active || !this.painted) World.paint(S0.bs); this.painted = Battle.active; const occ = new Set(); for (const b of S0.bs) { const s = BUILDINGS[b.type].size; for (let x = 0; x < s; x++) for (let y = 0; y < s; y++) occ.add((b.x + x) + ',' + (b.y + y)); } World.clearFlowers((x, y) => occ.has(x + ',' + y)); }
+    if (!Battle.active) this.painted = false; if (sig !== this.wallSig) { this.wallSig = sig; this.buildWalls(walls); }
+  },
+  buildWalls(walls) {
+    for (const m of [...this.wallRoot.children]) { this.wallRoot.remove(m); m.dispose(); } const byL = {}, at = new Map(); for (const w of walls) { at.set(w.x + ',' + w.y, w); (byL[w.level] ||= { p: [], l: [] }).p.push(w); } for (const w of walls) for (const [dx, dy, r] of [[1, 0, 0], [0, 1, -Math.PI / 2]]) { const n = at.get((w.x + dx) + ',' + (w.y + dy)); if (n) byL[Math.min(w.level, n.level)].l.push([w, r]); }
+    const o = new THREE.Object3D(); for (const L in byL) { const mk = (geo, n) => { const m = new THREE.InstancedMesh(geo, GFX.mats.solid, n); m.castShadow = m.receiveShadow = true; this.wallRoot.add(m); return m; }; const { p, l } = byL[L]; if (p.length) { const m = mk(Models.wall('post', +L), p.length); m.userData.walls = p; p.forEach((w, i) => { o.position.set(w.x + 0.5 - HALF, 0, w.y + 0.5 - HALF); o.rotation.set(0, 0, 0); o.scale.setScalar(1); o.updateMatrix(); m.setMatrixAt(i, o.matrix); }); m.computeBoundingSphere(); } if (l.length) { const m = mk(Models.wall('link', +L), l.length); m.userData.walls = l.map(q => q[0]); l.forEach(([w, r], i) => { o.position.set(w.x + 0.5 - HALF, 0, w.y + 0.5 - HALF); o.rotation.set(0, r, 0); o.updateMatrix(); m.setMatrixAt(i, o.matrix); }); m.computeBoundingSphere(); } }
+  },
+  updateView(v, b, dt) {
+    const s = v.size, G = v.G, t = this.time + v.t; v.t += 0; let x = b.x + s / 2 - HALF, z = b.y + s / 2 - HALF, y = 0; const sel = this.selectedBuilding === b, drag = Main.dragBuilding === b; v.pop = Math.max(0, v.pop - dt * 1.7); v.lift = lerp(v.lift || 0, drag ? 0.7 : 0, Math.min(1, dt * 14)); y += v.lift;
+    if (v.selT !== undefined && sel !== v.wasSel && sel) v.selT = 0; v.wasSel = sel; v.selT = (v.selT ?? 9) + dt; const bn = v.selT < 0.4 ? Math.sin(v.selT * 16) * 0.06 * (1 - v.selT / 0.4) : 0, pp = v.pop > 0 ? Math.sin(v.pop * Math.PI * 3) * 0.13 * v.pop : 0;
+    if (b.isB) { const sh = Math.max(0, 0.16 - b.hitT) * 0.5; x += (Math.random() - 0.5) * sh; z += (Math.random() - 0.5) * sh; }
+    if (drag) { v.px = lerp(v.px ?? x, x, Math.min(1, dt * 22)); v.pz = lerp(v.pz ?? z, z, Math.min(1, dt * 22)); x = v.px; z = v.pz; } else { v.px = x; v.pz = z; }
+    G.position.set(x, y, z); const uc = !b.isB && b.upgrading, low = uc && b.upgrading.toLevel === 1 ? 0.25 + 0.65 * (1 - b.upgrading.remain / b.upgrading.total) : 1; G.scale.set(1 - bn * 0.6 - pp * 0.5, (1 + bn + pp) * low, 1 - bn * 0.6 - pp * 0.5);
+    if (b.isB) { if (b.destroyed !== v.dead) { v.dead = b.destroyed; G.visible = !v.dead; if (v.dead) { v.rub ||= new THREE.Mesh(Models.nature('rubble', 1 + b.id % 4), GFX.mats.solid); v.rub.position.set(x, 0, z); v.rub.scale.setScalar(s * 0.36); v.rub.rotation.y = b.id; v.rub.receiveShadow = v.rub.castShadow = true; this.root.add(v.rub); } else if (v.rub) this.root.remove(v.rub); } if (v.dead) return; }
+    if (uc) { if (!v.scaf) { v.scaf = new THREE.Mesh(Models.nature('scaffold'), GFX.mats.solid); v.scaf.castShadow = true; this.root.add(v.scaf); } v.scaf.position.set(x, 0, z); v.scaf.scale.set(s * 0.5, Math.min(1.7, 0.8 + v.M.h * 0.3), s * 0.5); if (Math.random() < dt * 2) FX.smoke(x + (Math.random() - 0.5) * s, 0.2, z + (Math.random() - 0.5) * s, 0.5, [0.75, 0.65, 0.5]); } else if (v.scaf) { this.root.remove(v.scaf); v.scaf = null; }
+    for (const m of v.movers) { const g = m.g; switch (m.kind) {
+      case 'spin': g.rotation.y = t * 0.5; g.position.y = m.at[1] + Math.sin(t * 1.2) * 0.08; break;
+      case 'float': g.rotation.y = t * 0.8; g.position.y = m.at[1] + Math.sin(t * 1.7) * 0.09; if (b.stun > 0) g.rotation.y = 0; break;
+      case 'scan': g.rotation.y = Math.sin(t * 0.22) * 1.6; break; case 'piston': g.position.y = m.at[1] + (uc ? 0 : Math.abs(Math.sin(t * 2.2)) * 0.26); break;
+      case 'cart': g.position.z = m.at[2] + (uc ? 0 : Math.sin(t * 0.6) * 0.22); break;
+      case 'fill': { const f = b.isB ? 1 : clamp(Game.state.gold / Math.max(1, Game.storageCap('gold')), 0.04, 1); v.f = lerp(v.f ?? f, f, dt * 3); g.position.y = m.at[1] - (1 - v.f) * 0.75; break; }
+      case 'liquid': { const f = b.isB ? 1 : clamp(Game.state.elixir / Math.max(1, Game.storageCap('elixir')), 0.05, 1); v.f = lerp(v.f ?? f, f, dt * 3); g.scale.set(1, 0.2 + 0.8 * v.f, 1); g.position.y = m.at[1] - (1 - v.f) * 0.72; g.rotation.y = t * 0.3; break; }
+      case 'turret': { const a = b.isB ? b.angle : 0.9 + Math.sin(t * 0.3) * 0.5; g.rotation.y = Math.PI / 2 - a; const rc = b.recoil || 0; g.position.set(m.at[0] - Math.cos(a) * rc * 0.18, m.at[1], m.at[2] - Math.sin(a) * rc * 0.18); g.scale.set(1 + rc * 0.05, 1 - rc * 0.07, 1 + rc * 0.05); break; }
+    } }
+    if (b.stun > 0 && b.isB && Math.random() < dt * 9) FX.emit({ x: x + (Math.random() - 0.5) * s * 0.7, y: 0.6 + Math.random() * 1.6, z: z + (Math.random() - 0.5) * s * 0.7, vy: 0.4, s0: 0.32, s1: 0.05, c: [0.7, 2, 3.2], life: 0.6, kind: 4 });
+    // 生活气息：炊烟、篝火、药泡
+    const near = this.cam.dist < 130; if (near && v.M.smoke.length && Math.random() < dt * 1.6) for (const p of v.M.smoke) FX.emit({ x: x + p[0], y: p[1], z: z + p[2], vx: 0.25, vy: 0.75, s0: 0.22, s1: 1.0, c: [0.9, 0.88, 0.88], a: 0.42, life: 2.6, kind: 1, solid: 1, vr: 0.3, drag: 0.995 });
+    if (v.M.fire && Math.random() < dt * 14) FX.emit({ x: x + (Math.random() - 0.5) * 0.24, y: v.M.fire[1] - 0.15, z: z + (Math.random() - 0.5) * 0.24, vy: 1.3, s0: 0.42, s1: 0.06, c: [3, 1.5, 0.35], c1: [2, 0.4, 0.05], life: 0.55 }); if (v.M.bubble && Math.random() < dt * 4) FX.emit({ x: x + (Math.random() - 0.5) * 0.9, y: v.M.bubble[1], z: z + (Math.random() - 0.5) * 0.9, vy: 0.9, s0: 0.2, s1: 0.05, c: [1.8, 0.6, 2.4], life: 0.9 });
+    if (b.isB && b.hp < b.maxHp * 0.5 && Math.random() < dt * 3.4) { FX.emit({ x: x + (Math.random() - 0.5) * s * 0.6, y: 0.7 + Math.random(), z: z + (Math.random() - 0.5) * s * 0.6, vy: 1.2, s0: 0.7, s1: 0.1, c: [3.2, 1.4, 0.3], c1: [2, 0.3, 0.05], life: 0.5 }); FX.smoke(x, 1.4, z, 0.7, [0.25, 0.23, 0.24]); }
+    // 塔上的人 / 祭坛上的英雄
+    const f = v.M.figure; if (f && !(f.type === 'hero' && (Battle.active || this.previewEnemy))) { const a = b.isB ? b.angle : 0.8 + Math.sin(t * 0.4) * 0.6, type = f.type === 'hero' ? HEROES[Game.state.hero].model : f.type; if (low === 1) this.units.add(type, { x: x + f.at[0], y: y + f.at[1], z: z + f.at[2], ry: Math.PI / 2 - (f.type === 'hero' ? 0.785 : a), idle: t, atk: b.isB && b.shotT !== undefined ? this.swing(Battle.clock - b.shotT) : 0, s: f.type === 'hero' ? 0.92 : 1 }); }
   },
 
-  shake(n) { this.shakeAmt = Math.max(this.shakeAmt, n); },
+  // ---------- 单位表现 ----------
+  swing(t) { return t < 0.13 ? t / 0.13 : t < 0.21 ? 1 - (t - 0.13) / 0.08 * 1.35 : t < 0.45 ? -0.35 * (1 - (t - 0.21) / 0.24) : 0; },
+  drawUnits(dt) {
+    const showDef = Battle.side === 'def';
+    for (const u of Battle.units) {
+      const air = u.def.move === 'air'; let x = u.x - HALF, z = u.y - HALF, y = air ? 2.35 + Math.sin(u.idle * 2) * 0.12 : 0, lean = 0, roll = 0, s = u.big, st = 1; if (u.type === 'balloon') y = 2.1; if (u.type === 'dragon') y = 2.3;
+      if (!air && u.side === 'def' && !u.leap) { const w = Battle.wallAt[Math.floor(u.y) * GRID + Math.floor(u.x)]; u.wy = lerp(u.wy || 0, w && !w.destroyed ? 1.0 : 0, Math.min(1, dt * 12)); y = u.wy; } if (u.leap) { const t = u.leap.t / u.leap.d; y = Math.sin(Math.PI * t) * 4; lean = t * 0.5; } if (u.born < 0.32) { const q = u.born / 0.32; y += (1 - q) * (1 - q) * (air ? 1 : 3); st = 0.7 + q * 0.3; }
+      if (u.dead) { if (u.boomed) continue; const t = u.deadT || 0; if (t > 2.2) continue; if (air) { y = Math.max(0.2, y - t * t * 6); roll = t * 2; if (t > 0.8) continue; } else { lean = -Math.min(1, t * 3.5) * Math.PI / 2 * 0.96; y += 0.12 - Math.max(0, t - 1.3) * 0.7; } }
+      const amt = u.moving, sw = u.whirl > 0 ? 0.9 : this.swing(u.swing); let ry = Math.PI / 2 - u.face; if (u.whirl > 0) ry = this.time * 19; if (!air && amt > 0 && !u.dead) y += Math.abs(Math.sin(u.walk)) * (u.boss ? 0.12 : 0.055);
+      const inv = u.stealth > 0; this.units.add(u.type, { x, y, z, ry, s: s * (inv ? 0.97 : 1), st, walk: u.walk, amt, atk: sw, idle: u.idle, flash: u.flash, frost: (u.slow > 0 || u.stun > 0 ? 0.85 : 0) + (inv ? 0.7 : 0), rage: u.boost > 1 ? 1 : 0, lean, roll });
+      if (u.dead) continue; const top = { giant: 2.2, brute: 2.2, pekka: 2.05, golem: 3.9, dragon: 2.3, balloon: 2.6, chief: 2.05, ranger: 1.95, healer: 1.8, bat: 1.1 }[u.type] || 1.45; if (u.hp < u.maxHp - 0.5 || u.hero || u.boss || (u.side === 'def' && !showDef && u.hp < u.maxHp)) FX.hp(x, y + top * s, z, u.boss ? 1.5 : u.hero ? 0.95 : u.def.housing > 4 ? 0.7 : 0.45, u.hp / u.maxHp, u.side === Battle.side ? (u.hero ? 3 : 0) : 1, u.ghost / u.maxHp);
+      if (inv && Math.random() < dt * 5) FX.emit({ x, y: y + 0.6, z, vy: 0.5, s0: 0.4, s1: 0.05, c: [0.8, 1.8, 2.4], life: 0.5 }); if (u.boost > 1 && Math.random() < dt * 6) FX.emit({ x: x + (Math.random() - 0.5) * 0.4, y: y + 0.3, z: z + (Math.random() - 0.5) * 0.4, vy: 1.3, s0: 0.2, s1: 0.02, c: [2.8, 0.7, 2], life: 0.4 });
+      if (amt > 0.5 && !air && (u.def.housing > 4 || u.hero || u.type === 'brute' || u.boss) && Math.random() < dt * 4) FX.smoke(x, 0.1, z, u.boss ? 0.9 : 0.35, [0.7, 0.62, 0.5]);
+    }
+    const h = Battle.hero; this.heroRing.visible = !!(h && !h.dead); if (this.heroRing.visible) { this.heroRing.position.set(h.x - HALF, 0.08, h.y - HALF); const q = 0.72 + Math.sin(this.time * 5) * 0.04; this.heroRing.scale.set(q, 1, q); this.heroRing.material.uniforms.uA.value = Battle.selected?.kind === 'hero' ? 1 : 0.45; }
+  },
+  drawBattle(dt) {
+    for (const n in this.bubbles) this.bubbles[n].count = 0; this.drawUnits(dt); for (const b of Battle.buildings) if (!b.destroyed && b.hp < b.maxHp && b.hitT < 4) { const M = b.isWall ? null : Models.building(b.type, b.level); FX.hp(b.cx - HALF, (M ? M.h + 0.35 : 1.35), b.cy - HALF, b.isWall ? 0.4 : 0.85 + b.size * 0.08, b.hp / b.maxHp, Battle.side === 'def' ? 2 : 1, b.ghost / b.maxHp); }
+    for (const p of Battle.projectiles) { const x = p.x - HALF, z = p.y - HALF, s = p.big || 1; if (p.arc) FX.pj('shell', x, p.h, z, p.x - p.px || 0.01, p.h - (p.ph ?? p.h), p.y - p.py || 0.01); else FX.pj(p.kind, x, p.h, z, p.dx || 0.01, p.dh || 0, p.dy || 0.01, s); const tr = { fire: [3, 1.2, 0.25], orb: [2.2, 0.6, 3], ice: [0.5, 1.6, 2.6], rocket: [2.5, 1.3, 0.5], dark: [2, 0.2, 0.4], shell: [0.9, 0.5, 0.3] }[p.kind]; if (tr && Math.random() < dt * 70) FX.emit({ x, y: p.h, z, s0: 0.34 * s, s1: 0.03, c: tr, life: 0.28 }); if ((p.kind === 'rocket' || p.arc) && Math.random() < dt * 34) FX.smoke(x, p.h, z, 0.35, [0.75, 0.72, 0.72]); }
+    // 光环
+    while (this.auras.length < Battle.rings.length) this.auras.push(FX.aura(0xffffff, 0)); this.auras.forEach((a, i) => { const r = Battle.rings[i]; a.visible = !!r; if (!r) return; a.position.set(r.x - HALF, 0.1, r.y - HALF); const q = Math.min(1, (r.dur - r.remain) * 4) * r.radius; a.scale.set(q, 1, q); a.material.uniforms.uC.value.set(r.type === 'heal' ? 0xffdc5a : 0xc44cff); a.material.uniforms.uT.value = this.time; a.material.uniforms.uA.value = Math.min(1, r.remain); if (Math.random() < dt * 24) { const an = Math.random() * TAU, d = Math.sqrt(Math.random()) * r.radius; FX.emit({ x: r.x - HALF + Math.cos(an) * d, y: 0.1, z: r.y - HALF + Math.sin(an) * d, vy: 1.6, s0: 0.24, s1: 0.04, c: r.type === 'heal' ? [2.8, 2.3, 0.7] : [2.2, 0.5, 2.8], life: 0.9, kind: r.type === 'heal' ? 4 : 0 }); } });
+    if (Battle.rally) { const b = Battle.rally.b; this.selRing.visible = true; this.selRing.position.set(b.cx - HALF, 0.1, b.cy - HALF); const q = b.size * 0.8 + Math.sin(this.time * 7) * 0.12; this.selRing.scale.set(q, 1, q); this.selRing.material.uniforms.uC.value.set(0xff5a3c); this.selRing.material.uniforms.uT.value = this.time * 3; }
+    const zone = Battle.selected && Battle.selected.kind !== 'spell' && Battle.selected.kind !== 'rally' && !(Battle.selected.kind === 'hero' && Battle.heroUsed) && !Battle.ended; World.u.uZoneOn.value = lerp(World.u.uZoneOn.value, zone ? 1 : 0, Math.min(1, dt * 8)); if (this.zoneOf !== Battle.allowGrid) { this.zoneOf = Battle.allowGrid; World.setZone(Battle.allowGrid); }
+    for (const p of this.portals) { p.t += dt; const q = 2.4 + Math.sin(this.time * 4 + p.x) * 0.2; p.m.scale.set(q, 1, q); p.m.material.uniforms.uT.value = this.time * 2; if (Math.random() < dt * 22) { const a = Math.random() * TAU; FX.emit({ x: p.x + Math.cos(a) * 1.8, y: 0.1, z: p.z + Math.sin(a) * 1.8, vx: -Math.cos(a) * 0.8, vz: -Math.sin(a) * 0.8, vy: 1.8, s0: 0.4, s1: 0.03, c: [3, 0.3, 0.7], life: 1 }); } }
+  },
+  drawHome(dt) {
+    World.u.uZoneOn.value = 0; this.heroRing.visible = false; for (const a of this.auras) a.visible = false; const S0 = Game.state; if (this.previewEnemy) { for (const n in this.bubbles) this.bubbles[n].count = 0; return; }
+    // 军营里的部队
+    const camps = S0.buildings.filter(b => b.type === 'army_camp' && b.level > 0); if (camps.length) { let i = 0; const slot = [[0, 1.25], [-0.95, 0.95], [0.95, 0.95], [-1.3, 0], [1.3, 0], [-0.5, 1.75], [0.5, 1.75], [0, -0.85], [-1.55, 1.35], [1.55, 1.35]]; for (const t in S0.army) { const n = Math.min(S0.army[t], TROOPS[t].housing > 4 ? 3 : 7); for (let k = 0; k < n; k++, i++) { const c = camps[i % camps.length], q = Math.floor(i / camps.length); if (q >= 10) break; const [dx, dz] = slot[q], a = Math.atan2(-dz, -dx) , air = TROOPS[t].move === 'air'; this.units.add(t, { x: c.x + 2 - HALF + dx * 1.08, y: air ? 2 + Math.sin(this.time * 1.5 + i) * 0.1 : 0.05, z: c.y + 2 - HALF + dz * 1.08, ry: Math.PI / 2 - a, idle: this.time + i * 1.7, atk: Math.sin(this.time * 0.7 + i * 2.1) > 0.985 ? 0.5 : 0, s: TROOPS[t].housing > 4 ? 0.72 : 0.85 }); } } }
+    this.villageLife(dt); const f = { coin: 0, drop: 0 }, o = FX.o3; for (const b of S0.buildings) { if ((b.type !== 'gold_mine' && b.type !== 'elixir_pump') || b.level < 1 || b.upgrading) continue; if (b.stored < Math.min(60, Game.bLevelData(b).cap * 0.12)) continue; const n = b.type === 'gold_mine' ? 'coin' : 'drop', m = this.bubbles[n], full = b.stored >= Game.bLevelData(b).cap; if (f[n] >= 24) continue; o.position.set(b.x + 1.5 - HALF, (n === 'coin' ? 2.5 : 3.2) + Math.sin(this.time * 2.4 + b.id) * 0.13, b.y + 1.5 - HALF); o.rotation.set(0, this.time * 1.6 + b.id, 0); o.scale.setScalar(full ? 1.35 : 1.02); o.updateMatrix(); m.setMatrixAt(f[n]++, o.matrix); } for (const n in f) { this.bubbles[n].count = f[n]; this.bubbles[n].instanceMatrix.needsUpdate = true; }
+  },
+  villageLife(dt) { // 工人盖房、村民散步
+    const S0 = Game.state, want = Math.min(6, 2 + Game.builderTotal()); while (this.life.length < want) this.life.push({ ...[{ x: 15.5, y: 30.5 }, { x: 28.5, y: 12.5 }, { x: 9.5, y: 16.5 }, { x: 24.5, y: 31.5 }, { x: 30.5, y: 24.5 }, { x: 12.5, y: 9.5 }][this.life.length % 6], path: null, wait: Math.random() * 3, walk: 0, face: 0, i: this.life.length, id: Math.random() * 9 }); const jobs = [...S0.buildings.filter(b => b.upgrading), ...S0.obstacles.filter(o => o.clearing)];
+    for (const w of this.life) { const job = w.i < Game.builderTotal() ? jobs[w.i] : null; let moving = 0, work = 0; const size = job ? job.size || BUILDINGS[job.type].size : 0;
+      if (job && Battle.dB(w.x, w.y, { x: job.x, y: job.y, size }) < 0.75) { work = 1; w.path = null; w.face = Math.atan2(job.y + size / 2 - w.y, job.x + size / 2 - w.x); if (Math.random() < dt * 2.4) FX.sparks(w.x - HALF + Math.cos(w.face) * 0.4, 0.7, w.y - HALF + Math.sin(w.face) * 0.4, 3, [3, 2, 0.8], 1.6); }
+      else if (w.path && w.pi < w.path.length) { const p = w.path[w.pi], dx = p.x - w.x, dy = p.y - w.y, d = Math.hypot(dx, dy), s = Math.min(d, dt * (job ? 3 : 1.25)); if (d < 0.08) w.pi++; else { w.x += dx / d * s; w.y += dy / d * s; w.walk += s * 4.8; moving = 1; w.face = Math.atan2(dy, dx); } }
+      else { w.wait -= dt; if (job || w.wait <= 0) { w.wait = 2 + Math.random() * 6; const C = new Float32Array(GRID * GRID).fill(1); for (const b of S0.buildings) { const s = b.type === 'army_camp' ? 0 : BUILDINGS[b.type].size, c = b.type === 'wall' ? 7 : Infinity; for (let i = 0; i < s; i++) for (let j = 0; j < s; j++) C[(b.y + j) * GRID + b.x + i] = c; } const t = job ? { isB: true, x: job.x, y: job.y, size, cx: job.x + size / 2, cy: job.y + size / 2 } : { x: clamp(20 + (Math.random() - 0.5) * 32, 1, 38), y: clamp(20 + (Math.random() - 0.5) * 32, 1, 38) }; w.path = Battle.findPath(w.x, w.y, t, C); w.pi = 0; if (!w.path) { w.x = 19.5; w.y = 23.5; } } }
+      const hop = S0.buildings.some(b => b.type === 'wall' && b.x === Math.floor(w.x) && b.y === Math.floor(w.y)) ? 1 : 0; w.h = lerp(w.h || 0, hop, Math.min(1, dt * 10)); this.units.add('worker', { x: w.x - HALF, y: w.h + (moving ? Math.abs(Math.sin(w.walk)) * 0.05 : 0), z: w.y - HALF, ry: Math.PI / 2 - w.face, walk: w.walk, amt: moving, idle: this.time + w.id, atk: work ? Math.max(-0.3, Math.sin(this.time * 9 + w.id)) : 0, s: 0.95 }); }
+  },
+  drawOverlay() {
+    const sel = !Battle.active && !this.previewEnemy ? this.selectedBuilding : null; if (!Battle.rally || !Battle.active) this.selRing.visible = false; this.rangeRing.visible = false; const P = this.placement, d = Main.dragBuilding; World.u.uGrid.value = lerp(World.u.uGrid.value, P || d ? 1 : 0, 0.15);
+    if (sel) { const s = BUILDINGS[sel.type].size; this.selRing.visible = true; const q = s * 0.74 + Math.sin(this.time * 4) * 0.05; this.selRing.position.set(sel.x + s / 2 - HALF, 0.1, sel.y + s / 2 - HALF); this.selRing.scale.set(q, 1, q); this.selRing.material.uniforms.uC.value.set(0xffffff); this.selRing.material.uniforms.uT.value = this.time; } const rb = P ? { type: P.type, x: P.x, y: P.y } : sel, D = rb && BUILDINGS[rb.type].defense; if (D) { const s = BUILDINGS[rb.type].size, r = D.range + s / 2; this.rangeRing.visible = true; this.rangeRing.position.set(rb.x + s / 2 - HALF, 0.11, rb.y + s / 2 - HALF); this.rangeRing.scale.set(r, 1, r); this.rangeRing.material.uniforms.uT.value = this.time; }
+    const pd = P || (d && { type: d.type, x: d.x, y: d.y, valid: Game.canPlace(d.x, d.y, BUILDINGS[d.type].size, d) }); this.pad.visible = !!pd; if (pd) { const s = BUILDINGS[pd.type].size; this.pad.position.set(pd.x + s / 2 - HALF, 0.07, pd.y + s / 2 - HALF); this.pad.scale.set(s, 1, s); this.pad.material.color.set(pd.valid ? 0x6dff7a : 0xff4a3a); }
+    if (P) { if (!this.ghost || this.ghost.userData.type !== P.type) { if (this.ghost) this.scene.remove(this.ghost); const G = new THREE.Group(); if (P.type === 'wall') G.add(new THREE.Mesh(Models.wall('post', 1), GFX.mats.solid)); else { const M = Models.building(P.type, 1); G.add(new THREE.Mesh(M.geo, GFX.mats.solid)); for (const m of M.movers) { const q = new THREE.Mesh(m.geo, GFX.mats.solid); q.position.set(...m.at); G.add(q); } } G.userData.type = P.type; this.ghost = G; this.scene.add(G); } const s = BUILDINGS[P.type].size; this.ghost.position.set(P.x + s / 2 - HALF, 0.25 + Math.sin(this.time * 4) * 0.08, P.y + s / 2 - HALF); } else if (this.ghost) { this.scene.remove(this.ghost); this.ghost = null; }
+  },
+  updateLights() { const n = GFX.u.uNight.value, bs = (this.current().bs).filter(b => !b.destroyed && ['town_hall', 'army_camp', 'hero_altar', 'elixir_storage', 'wizard_tower'].includes(b.type)).slice(0, this.lights.length); this.lights.forEach((l, i) => { const b = bs[i]; l.intensity = b ? n * 34 * (0.9 + Math.sin(this.time * 7 + i * 2) * 0.1) : 0; if (b) { const s = BUILDINGS[b.type].size; l.color.set(b.type === 'elixir_storage' || b.type === 'wizard_tower' ? 0xd070ff : 0xffa050); l.position.set(b.x + s / 2 - HALF + 1.2, 5.4, b.y + s / 2 - HALF + 1.8); } }); },
 
-  // ---------- 颜色工具 ----------
-  shade(hex, f) {
-    const n = parseInt(hex.slice(1), 16);
-    let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-    r = Math.max(0, Math.min(255, Math.round(r * f)));
-    g = Math.max(0, Math.min(255, Math.round(g * f)));
-    b = Math.max(0, Math.min(255, Math.round(b * f)));
-    return `rgb(${r},${g},${b})`;
-  },
-
-  // ---------- 基础形状 (世界坐标) ----------
-  diamond(ctx, gx, gy, w, h, elev) {
-    const p1 = this.iso(gx, gy), p2 = this.iso(gx + w, gy), p3 = this.iso(gx + w, gy + h), p4 = this.iso(gx, gy + h);
-    const e = elev || 0;
-    ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y - e);
-    ctx.lineTo(p2.x, p2.y - e);
-    ctx.lineTo(p3.x, p3.y - e);
-    ctx.lineTo(p4.x, p4.y - e);
-    ctx.closePath();
-  },
-  // 立体棱柱: 顶面 + 左右侧面
-  prism(ctx, gx, gy, w, h, height, color) {
-    const p2 = this.iso(gx + w, gy), p3 = this.iso(gx + w, gy + h), p4 = this.iso(gx, gy + h);
-    // 左面 (朝西南)
-    ctx.fillStyle = this.shade(color, 0.72);
-    ctx.beginPath();
-    ctx.moveTo(p4.x, p4.y - height); ctx.lineTo(p3.x, p3.y - height);
-    ctx.lineTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y);
-    ctx.closePath(); ctx.fill();
-    // 右面 (朝东南)
-    ctx.fillStyle = this.shade(color, 0.55);
-    ctx.beginPath();
-    ctx.moveTo(p3.x, p3.y - height); ctx.lineTo(p2.x, p2.y - height);
-    ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y);
-    ctx.closePath(); ctx.fill();
-    // 顶面
-    ctx.fillStyle = color;
-    this.diamond(ctx, gx, gy, w, h, height);
-    ctx.fill();
-  },
-  ellipseAt(ctx, gx, gy, rx, ry, elev, color) {
-    const p = this.iso(gx, gy);
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y - (elev || 0), rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-  },
-
-  // ---------- 主绘制 ----------
   draw(dt) {
-    const ctx = this.ctx;
-    const W = this.canvas.width, H = this.canvas.height;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    // 天空/背景
-    const bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#496c32');
-    bg.addColorStop(1, '#496c32');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
+    this.time += dt; GFX.u.uTime.value = this.time; this.updateCam(dt); World.update(dt, this.time); this.units.begin(); FX.hpBegin(); FX.pjBegin(); this.sync(dt); Battle.active ? this.drawBattle(dt) : this.drawHome(dt); this.drawOverlay(); this.updateLights(); this.units.end(); FX.hpEnd(); FX.pjEnd(); FX.update(dt, this.W, this.H); if (World.fallAt && Math.random() < dt * 9) FX.emit({ x: World.fallAt[0] + 1.6 + Math.random(), y: -3 - Math.random() * 8, z: 7.5 + (Math.random() - 0.5) * 3, vx: 0.5, vy: -1, s0: 0.8, s1: 2.6, c: World.biome === 'ember' ? [1.6, 0.6, 0.2] : [0.9, 0.95, 1], a: 0.35, life: 1.4, kind: 1, solid: 0.6 });
+    this.renderer.toneMappingExposure = World.cur.exp * (this.q.ao ? 1 : 0.84); this.bloom.strength = World.cur.bloom; if (this.q.bloom) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);
+  },
+  autoQuality(ms) { if (this.qMode !== 'auto' || document.hidden || ms > 250) return; this.frameAvg = lerp(this.frameAvg, ms, 0.03); this.warm = (this.warm || 0) + 1; if (this.warm > 150 && this.frameAvg > 27 && this.qKey !== 'low') { this.setQuality(this.qKey === 'high' ? 'mid' : 'low'); this.warm = 0; this.frameAvg = 16; } },
 
-    let shx = 0, shy = 0;
-    if (this.shakeAmt > 0.2) {
-      shx = (Math.random() - 0.5) * this.shakeAmt * 2;
-      shy = (Math.random() - 0.5) * this.shakeAmt * 2;
-      this.shakeAmt *= Math.pow(0.02, dt);
-    } else this.shakeAmt = 0;
-
-    ctx.setTransform(this.cam.scale, 0, 0, this.cam.scale, this.cam.x + shx, this.cam.y + shy);
-
-    this.drawGround(ctx);
-
-    // 收集要排序绘制的实体
-    const items = [];
-    const buildings = Battle.active ? Battle.buildings : (this.previewEnemy ? this.previewEnemy.buildings : Game.state.buildings);
-    for (const b of buildings) {
-      const size = b.size || BUILDINGS[b.type].size;
-      items.push({ key: b.x + b.y + size, kind: 'b', ref: b });
-    }
-    if (!Battle.active) {
-      for (const o of (this.previewEnemy ? this.previewEnemy.obstacles : Game.state.obstacles)) items.push({ key: o.x + o.y + o.size, kind: 'o', ref: o });
-    } else if (Battle.enemy) {
-      for (const o of Battle.enemy.obstacles) items.push({ key: o.x + o.y + o.size, kind: 'o', ref: o });
-      for (const t of Battle.troops) if (!t.dead) items.push({ key: t.x + t.y + 0.6, kind: 't', ref: t });
-    }
-    items.sort((a, b) => a.key - b.key);
-
-    const now = performance.now() / 1000;
-    for (const it of items) {
-      if (it.kind === 'b') this.drawBuilding(ctx, it.ref, now);
-      else if (it.kind === 'o') this.drawObstacle(ctx, it.ref, now);
-      else this.drawTroop(ctx, it.ref, now);
-    }
-
-    if (Battle.active) {
-      this.drawRings(ctx, now);
-      this.drawProjectiles(ctx);
-      this.drawRedZone(ctx);
-    } else {
-      this.drawPlacement(ctx, now);
-    }
-    this.drawBolts(ctx, dt);
-    this.drawTracers(ctx, dt);
-    this.drawParticles(ctx, dt);
-    this.drawFloaters(ctx, dt);
-  },
-
-  drawGround(ctx) {
-    // 大草地
-    this.diamond(ctx, -1, -1, GRID + 2, GRID + 2, 0);
-    ctx.fillStyle = '#2f6b33';
-    ctx.fill();
-    // 边缘厚度
-    const p3 = this.iso(GRID + 1, GRID + 1), p2 = this.iso(GRID + 1, -1), p4 = this.iso(-1, GRID + 1);
-    ctx.fillStyle = '#4a3b28';
-    ctx.beginPath();
-    ctx.moveTo(p4.x, p4.y); ctx.lineTo(p3.x, p3.y); ctx.lineTo(p3.x, p3.y + 14); ctx.lineTo(p4.x, p4.y + 14); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#3c2f1f';
-    ctx.beginPath();
-    ctx.moveTo(p3.x, p3.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p2.x, p2.y + 14); ctx.lineTo(p3.x, p3.y + 14); ctx.closePath(); ctx.fill();
-    // 棋盘微纹理
-    ctx.globalAlpha = 0.05;
-    for (let x = 0; x < GRID; x++) for (let y = 0; y < GRID; y++) {
-      if ((x + y) % 2 === 0) continue;
-      this.diamond(ctx, x, y, 1, 1, 0);
-      ctx.fillStyle = '#000';
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  },
-
-  // ---------- 建筑 ----------
-  drawBuilding(ctx, b, now) {
-    const type = b.type;
-    const size = b.size || BUILDINGS[type].size;
-    const destroyed = b.destroyed;
-    const underCons = !Battle.active && b.upgrading;
-
-    // 地基
-    if (type !== 'wall') {
-      this.diamond(ctx, b.x - 0.15, b.y - 0.15, size + 0.3, size + 0.3, 0);
-      ctx.fillStyle = destroyed ? 'rgba(60,50,40,.5)' : 'rgba(0,0,0,.13)';
-      ctx.fill();
-    }
-    // 选中高亮
-    if (!Battle.active && this.selectedBuilding === b) {
-      this.diamond(ctx, b.x - 0.2, b.y - 0.2, size + 0.4, size + 0.4, 0);
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-    }
-
-    if (destroyed) { this.drawRubble(ctx, b, size); return; }
-
-    if (underCons && b.level === 0) {
-      // 建造中: 工地
-      this.prism(ctx, b.x + 0.3, b.y + 0.3, size - 0.6, size - 0.6, 10, '#8a6f4d');
-      this.emoji(ctx, b.x + size / 2, b.y + size / 2, 26, '🚧', 16);
-    } else {
-      const fn = this['b_' + type];
-      if (fn) fn.call(this, ctx, b, size, now);
-      else this.prism(ctx, b.x + 0.2, b.y + 0.2, size - 0.4, size - 0.4, 20, '#888');
-    }
-
-    // 升级进度条
-    if (underCons) {
-      const pr = 1 - b.upgrading.remain / b.upgrading.total;
-      this.worldBar(ctx, b.x + size / 2, b.y + size / 2, 44, pr, '#8be06a');
-      this.emoji(ctx, b.x + size / 2 - 0.6, b.y + size / 2 - 0.6, 40, '🔨', 13);
-    }
-    // 战斗血条
-    if (Battle.active && b.hp < b.maxHp && !b.isWall) {
-      this.worldBar(ctx, b.x + size / 2, b.y + size / 2, 48, b.hp / b.maxHp, '#6ee06a');
-    }
-    // 采集器待收集提示
-    if (!Battle.active && (type === 'gold_mine' || type === 'elixir_pump') && b.level > 0) {
-      const ld = Game.bLevelData(b);
-      if (b.stored >= Math.min(ld.cap * 0.15, 50)) {
-        const bob = Math.sin(now * 3) * 3;
-        this.emoji(ctx, b.x + size / 2, b.y + size / 2, 52 + bob, type === 'gold_mine' ? '🪙' : '💧', 15);
-      }
-    }
-  },
-
-  emoji(ctx, gx, gy, elev, ch, sizePx) {
-    const p = this.iso(gx, gy);
-    ctx.font = `${sizePx || 14}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(ch, p.x, p.y - elev);
-  },
-  worldBar(ctx, gx, gy, elev, ratio, color) {
-    const p = this.iso(gx, gy);
-    const w = 34, h = 5;
-    ctx.fillStyle = 'rgba(0,0,0,.6)';
-    ctx.fillRect(p.x - w / 2 - 1, p.y - elev - 1, w + 2, h + 2);
-    ctx.fillStyle = color;
-    ctx.fillRect(p.x - w / 2, p.y - elev, w * Math.max(0, Math.min(1, ratio)), h);
-  },
-
-  tier(level) { return level >= 6 ? '#e8c35a' : level >= 4 ? '#9aa7b5' : '#a5814f'; },
-
-  b_town_hall(ctx, b, s, now) {
-    const accent = this.tier(b.level);
-    this.prism(ctx, b.x + 0.3, b.y + 0.3, s - 0.6, s - 0.6, 26, '#b59a72');
-    this.prism(ctx, b.x + 0.9, b.y + 0.9, s - 1.8, s - 1.8, 44, '#c9ad80');
-    // 红屋顶
-    this.prism(ctx, b.x + 0.7, b.y + 0.7, s - 1.4, s - 1.4, 50, b.level >= 6 ? '#d4a017' : '#b03a2e');
-    // 等级饰条
-    ctx.fillStyle = accent;
-    this.diamond(ctx, b.x + 1.2, b.y + 1.2, s - 2.4, s - 2.4, 52);
-    ctx.fill();
-    // 旗帜
-    const fp = this.iso(b.x + s / 2, b.y + s / 2);
-    ctx.strokeStyle = '#5c4a30';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(fp.x, fp.y - 52); ctx.lineTo(fp.x, fp.y - 72); ctx.stroke();
-    ctx.fillStyle = '#e03a2a';
-    ctx.beginPath();
-    ctx.moveTo(fp.x, fp.y - 72); ctx.lineTo(fp.x + 12, fp.y - 68); ctx.lineTo(fp.x, fp.y - 64);
-    ctx.closePath(); ctx.fill();
-  },
-  b_gold_mine(ctx, b, s) {
-    this.prism(ctx, b.x + 0.3, b.y + 0.3, s - 0.6, s - 0.6, 8, '#7d6748');
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 13, 7, 10, '#3a2e1e');
-    const fill = b.stored !== undefined && b.level > 0 ? Math.min(1, b.stored / Game.bLevelData(b).cap) : 0.4;
-    if (fill > 0.05) this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 10 * fill + 2, 5 * fill + 1, 11 + fill * 5, '#f5c542');
-    this.emoji(ctx, b.x + s - 0.7, b.y + 0.7, 16, '⛏️', 12);
-  },
-  b_elixir_pump(ctx, b, s, now) {
-    this.prism(ctx, b.x + 0.5, b.y + 0.5, s - 1, s - 1, 12, '#6e5a41');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    ctx.fillStyle = '#c94fc9';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y - 22, 11, 12 + Math.sin(now * 2) * 1.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,.35)';
-    ctx.beginPath();
-    ctx.ellipse(p.x - 3, p.y - 26, 3.5, 4.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-  },
-  b_gold_storage(ctx, b, s) {
-    this.prism(ctx, b.x + 0.3, b.y + 0.3, s - 0.6, s - 0.6, 16, '#8f7550');
-    const ratio = Battle.active ? 0.7 : Math.min(1, Game.state.gold / Math.max(1, Game.storageCap('gold')));
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 12, 6.5, 18, '#5c4a30');
-    if (ratio > 0.03) this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 11 * ratio + 1, 5.5 * ratio + 0.5, 19 + ratio * 8, '#ffd23e');
-  },
-  b_elixir_storage(ctx, b, s) {
-    this.prism(ctx, b.x + 0.6, b.y + 0.6, s - 1.2, s - 1.2, 10, '#6e5a41');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    const ratio = Battle.active ? 0.7 : Math.min(1, Game.state.elixir / Math.max(1, Game.storageCap('elixir')));
-    // 大瓶
-    ctx.fillStyle = 'rgba(180,200,220,.45)';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y - 26, 13, 17, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#c94fc9';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y - 26 + (1 - ratio) * 8, 11.5, 15 * ratio + 0.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#8a6f4d';
-    ctx.fillRect(p.x - 4, p.y - 48, 8, 7);
-  },
-  b_barracks(ctx, b, s) {
-    // 帐篷 (四棱锥: 先画背面两坡, 再画正面两坡)
-    const p1 = this.iso(b.x + 0.3, b.y + 0.3), p2 = this.iso(b.x + s - 0.3, b.y + 0.3);
-    const p3 = this.iso(b.x + s - 0.3, b.y + s - 0.3), p4 = this.iso(b.x + 0.3, b.y + s - 0.3);
-    const top = this.iso(b.x + s / 2, b.y + s / 2);
-    const apexY = top.y - 34;
-    const face = (a, bb, color) => {
-      ctx.fillStyle = color;
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(top.x, apexY); ctx.lineTo(bb.x, bb.y); ctx.closePath(); ctx.fill();
-    };
-    face(p1, p2, '#d15b42');   // 背左
-    face(p1, p4, '#c2503a');   // 背右
-    face(p4, p3, '#b3442e');   // 前左
-    face(p3, p2, '#8f2f1e');   // 前右
-    // 门帘
-    ctx.fillStyle = '#d8d0c0';
-    ctx.beginPath();
-    ctx.moveTo(p3.x, p3.y); ctx.lineTo(top.x, (apexY + top.y) / 2); ctx.lineTo(top.x, top.y); ctx.closePath(); ctx.fill();
-    this.emoji(ctx, b.x + s / 2, b.y + s / 2, 46, '⚔️', 12);
-  },
-  b_army_camp(ctx, b, s, now) {
-    this.diamond(ctx, b.x + 0.2, b.y + 0.2, s - 0.4, s - 0.4, 0);
-    ctx.fillStyle = '#6d8f3e';
-    ctx.fill();
-    // 篝火
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    ctx.fillStyle = '#5c4a30';
-    ctx.beginPath(); ctx.ellipse(p.x, p.y, 7, 3.5, 0, 0, Math.PI * 2); ctx.fill();
-    const f = 1 + Math.sin(now * 8) * 0.2;
-    ctx.fillStyle = '#ff8c1a';
-    ctx.beginPath(); ctx.ellipse(p.x, p.y - 5 * f, 4, 6 * f, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffd23e';
-    ctx.beginPath(); ctx.ellipse(p.x, p.y - 4 * f, 2, 3.5 * f, 0, 0, Math.PI * 2); ctx.fill();
-    // 小帐篷
-    this.emoji(ctx, b.x + 0.8, b.y + s - 0.8, 12, '⛺', 14);
-    this.emoji(ctx, b.x + s - 0.8, b.y + 0.8, 12, '⛺', 14);
-  },
-  b_laboratory(ctx, b, s, now) {
-    this.prism(ctx, b.x + 0.4, b.y + 0.4, s - 0.8, s - 0.8, 18, '#7a8fa0');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    ctx.fillStyle = '#4b6b80';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y - 24, 12, 10, 0, Math.PI, 0);
-    ctx.fill();
-    const bub = (now * 20) % 14;
-    ctx.fillStyle = 'rgba(120,230,120,.8)';
-    ctx.beginPath(); ctx.arc(p.x + 4, p.y - 24 - bub, 2, 0, Math.PI * 2); ctx.fill();
-    this.emoji(ctx, b.x + s / 2, b.y + s / 2, 34, '🧪', 11);
-  },
-  b_spell_factory(ctx, b, s, now) {
-    this.prism(ctx, b.x + 0.4, b.y + 0.4, s - 0.8, s - 0.8, 22, '#6b5a8e');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    const a = now * 2;
-    ctx.strokeStyle = '#b98ef0';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y - 32, 8, a, a + 4.5);
-    ctx.stroke();
-    this.emoji(ctx, b.x + s / 2, b.y + s / 2, 32, '🌀', 12);
-  },
-  b_cannon(ctx, b, s, now) {
-    // 木质圆台底座
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 20, 11, 0, '#6e5a41');
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 17, 9, 5, '#8a6f4d');
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 12, 6.5, 9, '#5a5a5a');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    const ang = Battle.active && b.angle !== undefined ? b.angle : -0.6;
-    // 等距方向: 世界角度转屏幕
-    const dx = Math.cos(ang) * HW - Math.sin(ang) * -HW;
-    const dy = Math.cos(ang) * HH + Math.sin(ang) * HH;
-    const len = Math.hypot(dx, dy) || 1;
-    ctx.strokeStyle = '#2e2e2e';
-    ctx.lineWidth = 9;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(p.x, p.y - 15);
-    ctx.lineTo(p.x + dx / len * 20, p.y - 15 + dy / len * 10);
-    ctx.stroke();
-    ctx.lineCap = 'butt';
-    ctx.fillStyle = this.tier(b.level);
-    ctx.beginPath(); ctx.arc(p.x, p.y - 15, 5.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#3a3a3a';
-    ctx.beginPath(); ctx.arc(p.x, p.y - 15, 3, 0, Math.PI * 2); ctx.fill();
-  },
-  b_archer_tower(ctx, b, s, now) {
-    this.prism(ctx, b.x + 0.8, b.y + 0.8, s - 1.6, s - 1.6, 40, this.tier(b.level) === '#a5814f' ? '#8a6f4d' : '#9aa7b5');
-    // 顶部平台 (薄板)
-    ctx.fillStyle = '#5c4a30';
-    this.diamond(ctx, b.x + 0.5, b.y + 0.5, s - 1, s - 1, 40);
-    ctx.fill();
-    ctx.fillStyle = '#6e5a41';
-    this.diamond(ctx, b.x + 0.5, b.y + 0.5, s - 1, s - 1, 43);
-    ctx.fill();
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    // 塔顶弓箭手
-    ctx.fillStyle = '#3f8f5e';
-    ctx.beginPath(); ctx.ellipse(p.x, p.y - 52, 3, 3.6, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#e8b48a';
-    ctx.beginPath(); ctx.arc(p.x, p.y - 57, 2.2, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#e055c8';
-    ctx.beginPath(); ctx.arc(p.x, p.y - 58, 2, Math.PI, 0); ctx.fill();
-    ctx.strokeStyle = '#8a6f4d';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.arc(p.x + 3.5, p.y - 55, 3, -1.2, 1.2); ctx.stroke();
-  },
-  b_mortar(ctx, b, s) {
-    // 沙包环
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 15, 8, 2, '#8f7550');
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 11, 6, 4, '#4f4438');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    ctx.fillStyle = '#3b3b3b';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y - 10, 6.5, 5, -0.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#222';
-    ctx.beginPath();
-    ctx.ellipse(p.x + 2, p.y - 14, 3.5, 2.5, -0.4, 0, Math.PI * 2);
-    ctx.fill();
-  },
-  b_wizard_tower(ctx, b, s, now) {
-    this.prism(ctx, b.x + 0.8, b.y + 0.8, s - 1.6, s - 1.6, 34, '#7d6b9e');
-    this.prism(ctx, b.x + 1.1, b.y + 1.1, s - 2.2, s - 2.2, 48, '#8f7bb5');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    const glow = 0.6 + Math.sin(now * 4) * 0.3;
-    ctx.fillStyle = `rgba(120,220,255,${glow})`;
-    ctx.beginPath(); ctx.arc(p.x, p.y - 56, 5, 0, Math.PI * 2); ctx.fill();
-  },
-  b_air_defense(ctx, b, s) {
-    this.ellipseAt(ctx, b.x + s / 2, b.y + s / 2, 13, 7, 2, '#5a5a5a');
-    const p = this.iso(b.x + s / 2, b.y + s / 2);
-    ctx.fillStyle = '#b03a2e';
-    ctx.beginPath();
-    ctx.moveTo(p.x - 8, p.y - 6);
-    ctx.lineTo(p.x, p.y - 34);
-    ctx.lineTo(p.x + 8, p.y - 6);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#d8d0c0';
-    ctx.beginPath();
-    ctx.moveTo(p.x - 4, p.y - 16); ctx.lineTo(p.x, p.y - 30); ctx.lineTo(p.x + 4, p.y - 16);
-    ctx.closePath(); ctx.fill();
-  },
-  b_wall(ctx, b, s) {
-    const lv = b.level;
-    const color = lv >= 8 ? '#7ec8e3' : lv >= 6 ? '#e8c35a' : lv >= 4 ? '#9aa7b5' : lv >= 2 ? '#8b8b8b' : '#a5814f';
-    this.prism(ctx, b.x + 0.08, b.y + 0.08, 0.84, 0.84, 14 + lv, color);
-  },
-  b_builder_hut(ctx, b, s, now) {
-    this.prism(ctx, b.x + 0.2, b.y + 0.2, s - 0.4, s - 0.4, 12, '#a5814f');
-    this.prism(ctx, b.x + 0.1, b.y + 0.1, s - 0.2, s - 0.2, 18, '#b3442e');
-    // 有工人干活时冒烟
-    if (!Battle.active && Game.builderBusy() > 0 && Math.random() < 0.05) {
-      const p = this.iso(b.x + s / 2, b.y + s / 2);
-      this.particles.push({ x: p.x, y: p.y - 22, vx: (Math.random() - 0.5) * 4, vy: -14, life: 1.4, size: 3, color: 'rgba(200,200,200,.5)' });
-    }
-  },
-
-  drawRubble(ctx, b, size) {
-    this.ellipseAt(ctx, b.x + size / 2, b.y + size / 2, size * 6, size * 3, 0, '#5a5248');
-    this.ellipseAt(ctx, b.x + size / 2 - 0.3, b.y + size / 2, size * 3.4, size * 1.8, 3, '#6e6458');
-    this.ellipseAt(ctx, b.x + size / 2 + 0.4, b.y + size / 2 + 0.3, size * 2, size * 1.2, 5, '#7d7264');
-  },
-
-  drawObstacle(ctx, o, now) {
-    const cx = o.x + o.size / 2, cy = o.y + o.size / 2;
-    const map = { tree1: ['🌳', 30], tree2: ['🌲', 30], bush: ['🌿', 18], rock: ['🪨', 24], gembox: ['🎁', 24] };
-    const [ch, sizePx] = map[o.key] || ['🌳', 26];
-    this.ellipseAt(ctx, cx, cy + 0.1, o.size * 8, o.size * 4, 0, 'rgba(0,0,0,.15)');
-    this.emoji(ctx, cx, cy, sizePx * 0.5, ch, sizePx);
-    if (o.clearing) {
-      this.worldBar(ctx, cx, cy, sizePx + 14, 1 - o.clearing.remain / o.clearing.total, '#8be06a');
-      this.emoji(ctx, cx - 0.4, cy - 0.4, sizePx + 8, '🔨', 12);
-    }
-  },
-
-  // ---------- 部队 ----------
-  drawTroop(ctx, t, now) {
-    const p = this.iso(t.x, t.y);
-    const air = t.def.move === 'air';
-    const bob = air ? Math.sin(t.anim * 2) * 3 : 0;
-    const elev = air ? 38 + bob : 0;
-    const walk = t.state === 'moving' ? Math.abs(Math.sin(t.anim * 8)) * 2 : 0;
-    // 影子
-    ctx.fillStyle = 'rgba(0,0,0,.22)';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y, air ? 6 : 5.5, air ? 3 : 2.8, 0, 0, Math.PI * 2);
-    ctx.fill();
-    const y = p.y - elev - walk;
-    const fn = this['t_' + t.type];
-    if (fn) fn.call(this, ctx, t, p.x, y, now);
-    else { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, y - 6, 5, 0, Math.PI * 2); ctx.fill(); }
-    // 血条
-    if (t.hp < t.maxHp) {
-      const w = 16;
-      ctx.fillStyle = 'rgba(0,0,0,.6)';
-      ctx.fillRect(p.x - w / 2 - 1, y - 26, w + 2, 4);
-      ctx.fillStyle = t.hp / t.maxHp > 0.4 ? '#6ee06a' : '#e05a4a';
-      ctx.fillRect(p.x - w / 2, y - 25, w * (t.hp / t.maxHp), 2);
-    }
-  },
-  // 小人绘制辅助: 身体+头
-  body(ctx, x, y, bodyColor, headColor, w) {
-    ctx.fillStyle = bodyColor;
-    ctx.beginPath();
-    ctx.ellipse(x, y - 5, w, w * 1.15, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = headColor;
-    ctx.beginPath();
-    ctx.arc(x, y - 5 - w * 1.35, w * 0.72, 0, Math.PI * 2);
-    ctx.fill();
-  },
-  t_barbarian(ctx, t, x, y) {
-    this.body(ctx, x, y, '#c96', '#e8b48a', 4);
-    ctx.fillStyle = '#f0d040';   // 金发
-    ctx.beginPath(); ctx.arc(x, y - 12.5, 3.2, Math.PI, 0); ctx.fill();
-    const sw = t.state === 'attacking' ? Math.sin(t.anim * 14) * 4 : 0;
-    ctx.strokeStyle = '#ccc';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath(); ctx.moveTo(x + 3, y - 7); ctx.lineTo(x + 7 + sw, y - 13 - sw); ctx.stroke();
-  },
-  t_archer(ctx, t, x, y) {
-    this.body(ctx, x, y, '#3f8f5e', '#e8b48a', 3.4);
-    ctx.fillStyle = '#e055c8';
-    ctx.beginPath(); ctx.arc(x, y - 10.5, 2.8, Math.PI, 0); ctx.fill();
-    ctx.strokeStyle = '#8a6f4d';
-    ctx.lineWidth = 1.3;
-    ctx.beginPath(); ctx.arc(x + 4, y - 8, 3.5, -1.2, 1.2); ctx.stroke();
-  },
-  t_goblin(ctx, t, x, y) {
-    this.body(ctx, x, y, '#7a5230', '#59b34a', 3.2);
-    ctx.fillStyle = '#59b34a';   // 大耳朵
-    ctx.beginPath(); ctx.moveTo(x - 3, y - 10); ctx.lineTo(x - 7, y - 13); ctx.lineTo(x - 3, y - 12); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(x + 3, y - 10); ctx.lineTo(x + 7, y - 13); ctx.lineTo(x + 3, y - 12); ctx.fill();
-    ctx.fillStyle = '#8b6b3e';
-    ctx.fillRect(x + 3, y - 6, 4, 4);
-  },
-  t_giant(ctx, t, x, y) {
-    this.body(ctx, x, y, '#b58a5a', '#d9a877', 6.5);
-    ctx.fillStyle = '#8b6b3e';
-    ctx.fillRect(x - 7, y - 4, 14, 3);
-    const sw = t.state === 'attacking' ? Math.sin(t.anim * 8) * 3 : 0;
-    ctx.fillStyle = '#d9a877';
-    ctx.beginPath(); ctx.arc(x - 7, y - 8 + sw, 2.6, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(x + 7, y - 8 - sw, 2.6, 0, Math.PI * 2); ctx.fill();
-  },
-  t_wall_breaker(ctx, t, x, y) {
-    this.body(ctx, x, y, '#ddd', '#eee', 3);
-    ctx.fillStyle = '#333';
-    ctx.beginPath(); ctx.arc(x + 4, y - 12, 3.6, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#e07820';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x + 5, y - 15); ctx.lineTo(x + 7, y - 18); ctx.stroke();
-  },
-  t_balloon(ctx, t, x, y, now) {
-    ctx.fillStyle = '#c0392b';
-    ctx.beginPath(); ctx.ellipse(x, y - 14, 8, 9.5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#8f2f1e';
-    ctx.beginPath(); ctx.ellipse(x - 2.5, y - 15, 3, 6, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#5c4a30';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x - 4, y - 6); ctx.lineTo(x - 3, y - 1); ctx.moveTo(x + 4, y - 6); ctx.lineTo(x + 3, y - 1); ctx.stroke();
-    ctx.fillStyle = '#8a6f4d';
-    ctx.fillRect(x - 4, y - 2, 8, 5);
-  },
-  t_wizard(ctx, t, x, y, now) {
-    this.body(ctx, x, y, '#6b3fa0', '#e8b48a', 4);
-    ctx.fillStyle = '#6b3fa0';
-    ctx.beginPath(); ctx.moveTo(x - 4, y - 12); ctx.lineTo(x, y - 19); ctx.lineTo(x + 4, y - 12); ctx.closePath(); ctx.fill();
-    const g = 0.5 + Math.sin(now * 6) * 0.3;
-    ctx.fillStyle = `rgba(255,140,40,${g})`;
-    ctx.beginPath(); ctx.arc(x + 6, y - 8, 2.5, 0, Math.PI * 2); ctx.fill();
-  },
-  t_healer(ctx, t, x, y, now) {
-    const flap = Math.sin(t.anim * 6) * 3;
-    ctx.fillStyle = 'rgba(255,255,255,.85)';
-    ctx.beginPath(); ctx.ellipse(x - 7, y - 10, 5, 2.5 + flap, -0.5, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(x + 7, y - 10, 5, 2.5 + flap, 0.5, 0, Math.PI * 2); ctx.fill();
-    this.body(ctx, x, y, '#e8d9f5', '#f0c9a0', 3.6);
-    ctx.strokeStyle = '#ffd800';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.ellipse(x, y - 14.5, 3, 1.2, 0, 0, Math.PI * 2); ctx.stroke();
-  },
-  t_dragon(ctx, t, x, y, now) {
-    const flap = Math.sin(t.anim * 5) * 4;
-    ctx.fillStyle = '#3f7a2e';
-    ctx.beginPath(); ctx.ellipse(x - 10, y - 10, 7, 3.5 + flap, -0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(x + 10, y - 10, 7, 3.5 + flap, 0.4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#59b34a';
-    ctx.beginPath(); ctx.ellipse(x, y - 8, 8, 6.5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#59b34a';
-    ctx.beginPath(); ctx.arc(x + 7, y - 13, 4, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffd23e';
-    ctx.beginPath(); ctx.arc(x + 8.5, y - 13.5, 1.2, 0, Math.PI * 2); ctx.fill();
-    if (t.state === 'attacking') {
-      ctx.fillStyle = 'rgba(255,120,30,.8)';
-      ctx.beginPath(); ctx.arc(x + 13, y - 12, 3 + Math.random() * 2, 0, Math.PI * 2); ctx.fill();
-    }
-  },
-  t_pekka(ctx, t, x, y) {
-    this.body(ctx, x, y, '#2c3e50', '#34495e', 5.5);
-    ctx.fillStyle = '#9b59b6';   // 角
-    ctx.beginPath(); ctx.moveTo(x - 4, y - 14); ctx.lineTo(x - 8, y - 20); ctx.lineTo(x - 2, y - 15); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(x + 4, y - 14); ctx.lineTo(x + 8, y - 20); ctx.lineTo(x + 2, y - 15); ctx.fill();
-    ctx.fillStyle = '#3fd0e8';   // 眼
-    ctx.fillRect(x - 3, y - 13, 2, 1.6);
-    ctx.fillRect(x + 1, y - 13, 2, 1.6);
-    const sw = t.state === 'attacking' ? Math.sin(t.anim * 10) * 5 : 0;
-    ctx.strokeStyle = '#b8c4d0';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath(); ctx.moveTo(x + 5, y - 6); ctx.lineTo(x + 10 + sw, y - 15 - sw); ctx.stroke();
-  },
-
-  // ---------- 战斗特效 ----------
-  drawRings(ctx, now) {
-    for (const r of Battle.rings) {
-      const p = this.iso(r.x, r.y);
-      const col = r.type === 'heal' ? '255,220,80' : '230,80,200';
-      ctx.strokeStyle = `rgba(${col},.7)`;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.ellipse(p.x, p.y, r.radius * HW, r.radius * HH, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = `rgba(${col},.10)`;
-      ctx.fill();
-      // 上升粒子
-      if (Math.random() < 0.3) {
-        const a = Math.random() * Math.PI * 2, rr = Math.random() * r.radius;
-        const pp = this.iso(r.x + Math.cos(a) * rr, r.y + Math.sin(a) * rr);
-        this.particles.push({ x: pp.x, y: pp.y, vx: 0, vy: -20, life: 0.8, size: 2, color: r.type === 'heal' ? 'rgba(255,230,120,.8)' : 'rgba(240,100,220,.8)' });
-      }
-    }
-  },
-  drawProjectiles(ctx) {
-    for (const p of Battle.projectiles) {
-      if (p.kind === 'mortar') {
-        const sx = this.iso(p.sx, p.sy), tx = this.iso(p.tx, p.ty);
-        const x = sx.x + (tx.x - sx.x) * p.t;
-        const yBase = sx.y + (tx.y - sx.y) * p.t;
-        const arc = Math.sin(p.t * Math.PI) * 90;
-        ctx.fillStyle = 'rgba(0,0,0,.25)';
-        ctx.beginPath(); ctx.ellipse(x, yBase, 3.5, 1.8, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#222';
-        ctx.beginPath(); ctx.arc(x, yBase - 10 - arc, 4, 0, Math.PI * 2); ctx.fill();
-      } else {
-        const s = this.iso(p.sx, p.sy);
-        const elev = p.troop && p.troop.def.move === 'air' ? 30 : 12;
-        if (p.kind === 'arrow') {
-          ctx.strokeStyle = '#d8c090';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath(); ctx.moveTo(s.x - 3, s.y - elev + 2); ctx.lineTo(s.x + 3, s.y - elev - 2); ctx.stroke();
-        } else if (p.kind === 'magic') {
-          ctx.fillStyle = '#7de8ff';
-          ctx.beginPath(); ctx.arc(s.x, s.y - elev, 4, 0, Math.PI * 2); ctx.fill();
-          ctx.fillStyle = 'rgba(125,232,255,.35)';
-          ctx.beginPath(); ctx.arc(s.x, s.y - elev, 7, 0, Math.PI * 2); ctx.fill();
-        } else if (p.kind === 'rocket') {
-          ctx.fillStyle = '#e05a4a';
-          ctx.beginPath(); ctx.arc(s.x, s.y - elev, 3.2, 0, Math.PI * 2); ctx.fill();
-          this.particles.push({ x: s.x, y: s.y - elev, vx: 0, vy: 6, life: 0.3, size: 2, color: 'rgba(255,180,80,.7)' });
-        } else {
-          ctx.fillStyle = '#1a1a1a';
-          ctx.beginPath(); ctx.arc(s.x, s.y - elev, 3.6, 0, Math.PI * 2); ctx.fill();
-        }
-      }
-    }
-  },
-  drawRedZone(ctx) {
-    if (!Battle.selected) return;
-    ctx.fillStyle = 'rgba(230,60,50,.16)';
-    for (let y = 0; y < GRID; y++) for (let x = 0; x < GRID; x++) {
-      if (Battle.allowGrid[y * GRID + x]) continue;
-      this.diamond(ctx, x, y, 1, 1, 0);
-      ctx.fill();
-    }
-  },
-  drawPlacement(ctx, now) {
-    const pl = this.placement;
-    if (!pl) return;
-    const def = BUILDINGS[pl.type];
-    ctx.globalAlpha = 0.5;
-    this.diamond(ctx, pl.x, pl.y, def.size, def.size, 0);
-    ctx.fillStyle = pl.valid ? 'rgba(80,230,90,.6)' : 'rgba(230,60,50,.6)';
-    ctx.fill();
-    const fn = this['b_' + pl.type];
-    const fake = { x: pl.x, y: pl.y, level: 1, type: pl.type };
-    if (fn) fn.call(this, ctx, fake, def.size, now);
-    ctx.globalAlpha = 1;
-  },
-
-  // ---------- 粒子 / 浮字 ----------
-  drawParticles(ctx, dt) {
-    for (const p of this.particles) {
-      p.life -= dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      if (p.gravity) p.vy += p.gravity * dt;
-      ctx.globalAlpha = Math.max(0, Math.min(1, p.life * 2));
-      ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    this.particles = this.particles.filter(p => p.life > 0);
-  },
-  drawFloaters(ctx, dt) {
-    ctx.textAlign = 'center';
-    for (const f of this.floaters) {
-      f.life -= dt;
-      f.y -= 26 * dt;
-      ctx.globalAlpha = Math.max(0, Math.min(1, f.life));
-      ctx.font = 'bold 14px sans-serif';
-      ctx.strokeStyle = 'rgba(0,0,0,.7)';
-      ctx.lineWidth = 3;
-      ctx.strokeText(f.text, f.x, f.y);
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, f.x, f.y);
-    }
-    ctx.globalAlpha = 1;
-    this.floaters = this.floaters.filter(f => f.life > 0);
-  },
-  drawBolts(ctx, dt) {
-    for (const b of this.bolts) {
-      b.life -= dt;
-      ctx.globalAlpha = Math.max(0, b.life * 3);
-      ctx.strokeStyle = '#aee8ff';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      let y = b.y - 260, x = b.x;
-      ctx.moveTo(x, y);
-      while (y < b.y) {
-        y += 30;
-        x = b.x + (Math.random() - 0.5) * 26;
-        ctx.lineTo(x, Math.min(y, b.y));
-      }
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,255,255,.9)';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-    this.bolts = this.bolts.filter(b => b.life > 0);
-  },
-  drawTracers(ctx, dt) {
-    for (const t of this.tracers) {
-      t.life -= dt;
-      const k = 1 - Math.max(0, t.life / t.total);
-      const x = t.sx + (t.tx - t.sx) * k;
-      const y = t.sy + (t.ty - t.sy) * k - Math.sin(k * Math.PI) * t.arc;
-      ctx.fillStyle = t.color;
-      ctx.beginPath(); ctx.arc(x, y, t.size, 0, Math.PI * 2); ctx.fill();
-    }
-    this.tracers = this.tracers.filter(t => t.life > 0);
-  },
-
-  // ---------- 特效 API (Battle 调用) ----------
-  floatText(b, text, color) {
-    const size = b.size || BUILDINGS[b.type].size;
-    const p = this.iso(b.x + size / 2, b.y + size / 2);
-    this.floaters.push({ x: p.x, y: p.y - 40, text, color, life: 1.6 });
-  },
-  floatTextAt(gx, gy, text, color) {
-    const p = this.iso(gx, gy);
-    this.floaters.push({ x: p.x, y: p.y - 30, text, color, life: 1.6 });
-  },
-  explosionFx(gx, gy, scale) {
-    const p = this.iso(gx, gy);
-    for (let i = 0; i < 14 * scale; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const v = 30 + Math.random() * 70 * scale;
-      this.particles.push({
-        x: p.x, y: p.y - 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.5 - 40,
-        life: 0.5 + Math.random() * 0.5, size: 2 + Math.random() * 3 * scale, gravity: 160,
-        color: ['#ff8c1a', '#ffd23e', '#e05a4a', '#888'][Math.floor(Math.random() * 4)],
-      });
-    }
-  },
-  buildingDestroyedFx(b) {
-    const size = b.size || 2;
-    this.explosionFx(b.x + size / 2, b.y + size / 2, 1.4);
-    const p = this.iso(b.x + size / 2, b.y + size / 2);
-    for (let i = 0; i < 6; i++) {
-      this.particles.push({
-        x: p.x + (Math.random() - 0.5) * 20, y: p.y - Math.random() * 10,
-        vx: (Math.random() - 0.5) * 10, vy: -18 - Math.random() * 10,
-        life: 1.5 + Math.random(), size: 4 + Math.random() * 4, color: 'rgba(120,120,120,.5)',
-      });
-    }
-  },
-  troopDeathFx(t) {
-    const p = this.iso(t.x, t.y);
-    for (let i = 0; i < 8; i++) {
-      const a = Math.random() * Math.PI * 2;
-      this.particles.push({
-        x: p.x, y: p.y - 8, vx: Math.cos(a) * 40, vy: Math.sin(a) * 20 - 30,
-        life: 0.5, size: 2.5, gravity: 140, color: '#ccc',
-      });
-    }
-  },
-  hitFx(b) {
-    const size = b.size || 2;
-    const p = this.iso(b.x + size / 2, b.y + size / 2);
-    this.particles.push({
-      x: p.x + (Math.random() - 0.5) * 16, y: p.y - 10 - Math.random() * 10,
-      vx: (Math.random() - 0.5) * 30, vy: -30, life: 0.35, size: 2.5, gravity: 100, color: '#ffd23e',
-    });
-  },
-  hitTroopFx(t) {
-    const p = this.iso(t.x, t.y);
-    this.particles.push({ x: p.x, y: p.y - 10, vx: 0, vy: -20, life: 0.3, size: 2.5, color: '#ff6a5a' });
-  },
-  muzzleFx(b) {
-    const p = this.iso(b.x + b.size / 2, b.y + b.size / 2);
-    for (let i = 0; i < 4; i++) {
-      this.particles.push({
-        x: p.x, y: p.y - 12, vx: (Math.random() - 0.5) * 50, vy: -10 - Math.random() * 20,
-        life: 0.25, size: 2.5, color: '#ffb84d',
-      });
-    }
-  },
-  healFx(gx, gy) {
-    if (Math.random() > 0.4) return;
-    const p = this.iso(gx, gy);
-    this.particles.push({ x: p.x + (Math.random() - 0.5) * 10, y: p.y - 12, vx: 0, vy: -26, life: 0.6, size: 2, color: 'rgba(255,230,120,.9)' });
-  },
-  lightningFx(gx, gy, radius) {
-    const p = this.iso(gx, gy);
-    this.bolts.push({ x: p.x, y: p.y, life: 0.35 });
-    this.explosionFx(gx, gy, 1.2);
-  },
-  troopShotFx(t, target) {
-    const s = this.iso(t.x, t.y);
-    const cx = target.x + target.size / 2, cy = target.y + target.size / 2;
-    const e = this.iso(cx, cy);
-    const air = t.def.move === 'air';
-    const colors = { archer: '#d8c090', wizard: '#ff8c1a', dragon: '#ff6a2a' };
-    this.tracers.push({
-      sx: s.x, sy: s.y - (air ? 40 : 12), tx: e.x, ty: e.y - 10,
-      life: 0.22, total: 0.22, arc: t.type === 'archer' ? 26 : 6,
-      size: t.type === 'dragon' ? 4 : 2.5,
-      color: colors[t.type] || '#fff',
-    });
-  },
+  // ---------- 供玩法层调用的表现接口（格子坐标） ----------
+  text(gx, gy, h, s, cls) { FX.text(gx - HALF, h, gy - HALF, s, cls); }, toast(m) { UI.toast(m); }, shake(n) { FX.shake(n); },
+  explode(gx, gy, h, k, pal) { FX.explosion(gx - HALF, h, gy - HALF, k, pal); if (k > 0.8) World.scorch(gx, gy, k * 1.1); }, bolt(a, b, c, w) { FX.bolt([a[0] - HALF, a[2], a[1] - HALF], [b[0] - HALF, b[2], b[1] - HALF], c, w); }, ringFx(gx, gy, r, c) { FX.ring(gx - HALF, gy - HALF, 0.5, r, c, 0.6); }, warnFx(gx, gy, r, col) { const c = new THREE.Color(col); FX.ring(gx - HALF, gy - HALF, r * 1.5, r, [c.r * 2, c.g * 2, c.b * 2], 1.15); FX.ring(gx - HALF, gy - HALF, r, r * 0.98, [c.r, c.g, c.b], 1.2, 2); },
+  destroyed(b) { const x = b.cx - HALF, z = b.cy - HALF, s = b.size; if (b.isWall) { const c = [0xe2dac8, 0xb8afa2, 0x837b78]; FX.debris(x, 0.3, z, 7, c, 3, 0.24); FX.smoke(x, 0.4, z, 0.8, [0.75, 0.7, 0.63], 2); return; } FX.debris(x, 0.8, z, 12 + s * 5, [0xb0713c, 0x837b78, 0xdba968, 0xb8afa2, 0xe0663a], 5.5, 0.3); FX.explosion(x, 0.6, z, 0.75 + s * 0.14); FX.smoke(x, 0.6, z, 1.1 + s * 0.12, [0.55, 0.5, 0.47], 6); World.scorch(b.cx, b.cy, s * 0.72); this.shake(b.type === 'town_hall' ? 0.7 : 0.22); },
+  rebuilt(b) { FX.ring(b.cx - HALF, b.cy - HALF, 0.3, b.size, [1.5, 3, 1], 0.6); FX.sparks(b.cx - HALF, 1, b.cy - HALF, 12, [1.4, 3, 1], 3); this.wallSig = null; }, lootFx(b) { const x = b.cx - HALF, z = b.cy - HALF; if (b.lootGold > 0) { this.text(b.cx, b.cy, 2.4, '+' + fmt(b.lootGold), 'gold'); FX.debris(x, 1.2, z, 8, [0xffc93c, 0xe8ae42], 4, 0.16); } if (b.lootElixir > 0) this.text(b.cx + 0.7, b.cy - 0.7, 3.0, '+' + fmt(b.lootElixir), 'elixir'); },
+  died(u) { const x = u.x - HALF, z = u.y - HALF, y = u.def.move === 'air' ? 2.6 : 0.5; FX.smoke(x, y, z, u.boss ? 2 : 0.6, u.foe ? [0.36, 0.2, 0.42] : [0.85, 0.85, 0.9], u.boss ? 8 : 3); FX.sparks(x, y, z, u.boss ? 30 : 5, u.foe ? [2.6, 0.3, 0.8] : [2, 1.8, 1.4], 3); }, meleeFx(u, t) { const a = u.face, x = u.x - HALF + Math.cos(a) * 0.6, z = u.y - HALF + Math.sin(a) * 0.6; FX.sparks(x, t.isB ? 0.7 : 0.6, z, u.hero ? 9 : 3, [3, 2.1, 1], u.hero ? 4 : 2.4); if (u.hero || u.def.housing > 4) { FX.smoke(x, 0.3, z, 0.5, [0.75, 0.68, 0.6], 1); if (u.hero) FX.ring(x, z, 0.3, 1.3, [2, 1.6, 0.8], 0.25); } }, slamFx(gx, gy, r) { const x = gx - HALF, z = gy - HALF; FX.ring(x, z, 0.4, r * 1.35, [4, 2.2, 0.8], 0.45); FX.ring(x, z, 0.2, r * 0.8, [3, 3, 2.4], 0.3); FX.debris(x, 0.2, z, 14, [0x9a7048, 0x837b78, 0x6f4d34], 5, 0.24); FX.smoke(x, 0.3, z, 1.1, [0.7, 0.6, 0.48], 7); FX.sparks(x, 0.4, z, 14, [3, 2, 0.8], 5); World.scorch(gx, gy, r * 0.6); this.shake(0.55); }, whirlFx(u) { const x = u.x - HALF, z = u.y - HALF; FX.ring(x, z, 0.8, 2.2, [2.4, 2.8, 3.2], 0.26); FX.burst(5, (i, a) => ({ x: x + Math.cos(a) * 1.4, y: 0.7, z: z + Math.sin(a) * 1.4, vx: -Math.sin(a) * 5, vz: Math.cos(a) * 5, s0: 0.42, s1: 0.05, c: [1.6, 2.2, 3], life: 0.25 })); },
+  healFx(u, big) { FX.burst(big ? 8 : 2, () => ({ x: u.x - HALF + (Math.random() - 0.5) * 0.7, y: (u.def.move === 'air' ? 2.4 : 0) + 0.4 + Math.random() * 0.6, z: u.y - HALF + (Math.random() - 0.5) * 0.7, vy: 1.1, s0: 0.3, s1: 0.04, c: [1.4, 3, 0.8], life: 0.7, kind: 4 })); }, beamFx(u, t) { FX.burst(6, i => ({ x: lerp(u.x, t.x, i / 6) - HALF, y: lerp(3.1, 0.6, i / 6), z: lerp(u.y, t.y, i / 6) - HALF, s0: 0.4, s1: 0.05, c: [1.4, 3, 1.6], life: 0.4 })); }, landFx(u, hero) { const x = u.x - HALF, z = u.y - HALF; setTimeout(() => { FX.smoke(x, 0.15, z, hero ? 1 : 0.45, [0.8, 0.74, 0.62], hero ? 6 : 2); if (hero) { FX.ring(x, z, 0.3, 2.6, [3, 2.4, 1], 0.5); this.shake(0.3); } }, 220); },
+  pingFx(gx, gy, atk) { FX.ring(gx - HALF, gy - HALF, 1.1, 0.35, atk ? [4, 0.8, 0.5] : [0.8, 3, 4], 0.45); }, rallyFx(b) { this.text(b.cx, b.cy, 3.2, '集火！', 'chain'); FX.ring(b.cx - HALF, b.cy - HALF, b.size * 2, b.size * 0.7, [4, 0.8, 0.4], 0.5); }, airdropFx(gx, gy) { const x = gx - HALF, z = gy - HALF; FX.ring(x, z, 2.6, 0.6, [2, 3, 3.6], 0.9); for (let i = 0; i < 22; i++) FX.emit({ x: x + (Math.random() - 0.5) * 2, y: 9 + Math.random() * 6, z: z + (Math.random() - 0.5) * 2, vy: -12, s0: 0.3, s1: 0.1, c: [1.6, 2.6, 3.4], life: 0.85, drag: 1 }); }, iceRain(gx, gy, r) { const a = Math.random() * TAU, d = Math.sqrt(Math.random()) * r, x = gx + Math.cos(a) * d - HALF, z = gy + Math.sin(a) * d - HALF; FX.emit({ x, y: 9, z, vy: -22, s0: 0.42, s1: 0.3, c: [1, 2.6, 4], life: 0.42, drag: 1, st: 3, rot: 0 }); setTimeout(() => FX.sparks(x, 0.2, z, 4, [1, 2.6, 4], 2.4), 400); }, pierceFx(gx, gy, a) { FX.burst(4, () => ({ x: gx - HALF + (Math.random() - 0.5) * 0.5, y: 0.8 + Math.random() * 0.3, z: gy - HALF + (Math.random() - 0.5) * 0.5, s0: 0.9, s1: 0.06, c: [0.9, 2.8, 4], life: 0.4 })); },
+  muzzle(b, gx, gy, h, k) { const x = gx - HALF, z = gy - HALF; FX.emit({ x, y: h, z, s0: 1.3 * k, s1: 1.7 * k, c: [5, 2.8, 0.9], life: 0.1 }); FX.smoke(x, h, z, 0.55 * k, [0.8, 0.78, 0.76], 2); }, impactFx(p, gx, gy) { const x = gx - HALF, z = gy - HALF, h = p.t.isB ? 0.8 : p.t.def?.move === 'air' ? 2.8 : 0.5, pal = { orb: 'elixir', ice: 'ice', fire: 'fire', shell: 'fire', dark: 'blood', ball: 'fire', rocket: 'fire' }[p.kind]; if (p.kind === 'arrow') FX.sparks(x, h, z, 2, [2, 1.8, 1.2], 1.6); else if (p.arc) { FX.explosion(x, 0.1, z, 0.95); FX.debris(x, 0.1, z, 7, [0x9a7048, 0x6f4d34], 3.6, 0.17); World.scorch(p.x, p.y, 1); this.shake(0.12); } else if (p.splash) FX.explosion(x, h * 0.7, z, 0.42 * (p.big || 1), pal); else FX.sparks(x, h, z, 6, pal === 'ice' ? [0.8, 2.4, 4] : pal === 'blood' ? [3, 0.3, 0.6] : [3, 1.8, 0.7], 3); },
+  portal(gx, gy, on) { if (!on) { for (const p of this.portals) { this.scene.remove(p.m); p.m.material.dispose(); } this.portals = []; return; } const m = FX.aura(0xff2a50, 0); m.position.set(gx - HALF, 0.12, gy - HALF); this.portals.push({ m, x: gx - HALF, z: gy - HALF, t: 0 }); }, portalPop(u) { const x = u.x - HALF, z = u.y - HALF; FX.smoke(x, 0.3, z, 0.7, [0.5, 0.12, 0.28], 2); FX.sparks(x, 0.4, z, 4, [3, 0.3, 0.8], 2.6); },
+  collectFx(b, res, n) { const s = BUILDINGS[b.type].size; this.text(b.x + s / 2, b.y + s / 2, 2.9, '+' + fmt(n), res); FX.sparks(b.x + s / 2 - HALF, 2.2, b.y + s / 2 - HALF, 14, res === 'gold' ? [3, 2.2, 0.5] : [2.4, 0.5, 3], 3); UI.fly && UI.fly(b, res); }, levelUpFx(b) { const s = BUILDINGS[b.type].size, x = b.x + s / 2 - HALF, z = b.y + s / 2 - HALF; FX.ring(x, z, 0.5, s * 1.1, [3, 2.4, 0.8], 0.7); FX.burst(26, (i, a) => ({ x: x + Math.cos(a) * s * 0.5, y: 0.2, z: z + Math.sin(a) * s * 0.5, vy: 2 + Math.random() * 2.4, s0: 0.36, s1: 0.04, c: [3, 2.4, 0.8], life: 1, kind: 4 })); },
 };

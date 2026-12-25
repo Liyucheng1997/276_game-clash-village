@@ -1,7 +1,16 @@
 {
   "name": "clash-village-local",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
-  "scripts": {"start": "python -m http.server 8277 --bind 127.0.0.1", "test": "node tools/smoke.cjs"},
-  "devDependencies": {"playwright": "1.63.0"}
+  "scripts": {
+    "start": "python -m http.server 8277 --bind 127.0.0.1",
+    "test": "node tools/smoke.cjs",
+    "vendor": "esbuild tools/vendor-entry.mjs --bundle --minify --format=iife --global-name=THREE --legal-comments=eof --outfile=js/vendor/three.bundle.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "n8ao": "2.1.2",
+    "playwright": "1.63.0",
+    "three": "0.187.0"
+  }
 }

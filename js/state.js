@@ -27,7 +27,7 @@ const Game = {
       battleWins: 0, battleCount: 0,
       soundOn: true,
     };
-    this.state = s;
+    this.state = s; this.migrate();
     // 初始村庄
     this.addBuilding('town_hall', 1, 18, 18);
     this.addBuilding('gold_mine', 1, 24, 16);
@@ -70,7 +70,7 @@ const Game = {
       if (!raw) return false;
       const s = JSON.parse(raw);
       if (!s || s.ver !== 1) return false;
-      this.state = s;
+      this.state = s; this.migrate();
       // 离线收益: 采集器按离线时间继续积累
       const offline = Math.max(0, this.now() - (s.lastSave || this.now()));
       if (offline > 1) this.tickEconomy(Math.min(offline, 3600 * 8));
@@ -80,6 +80,28 @@ const Game = {
   reset() {
     localStorage.removeItem(SAVE_KEY);
     location.reload();
+  },
+
+  // v2：给旧存档补上英雄、任务、守夜等新字段
+  migrate() {
+    const s = this.state;
+    s.heroes ||= { chief: 1, ranger: 1 }; s.hero ||= 'chief'; s.night ||= 1; s.questDone ||= []; s.exped ??= null;
+    s.stats = Object.assign({ collects: 0, wins: 0, skills: 0, night: 0, builds: 0, chains: 0, relics: 0, stars: 0, kills: 0, runs: 0 }, s.stats);
+    s.buildings.forEach(b => { b.stored ||= 0; });
+  },
+  heroReady() { return this.state.buildings.some(b => b.type === 'hero_altar' && !this.isUnderConstruction(b)); },
+  heroLevel(h) { return this.state.heroes[h] || 1; },
+  upgradeHero(h) {
+    const lv = this.heroLevel(h);
+    if (lv >= heroCap(this.thLevel())) { UI.toast(lv >= HERO_MAX ? '英雄已满级' : '需要更高级的大本营'); SFX.error(); return false; }
+    if (!this.pay(heroCost(lv))) { UI.toast('圣水不足'); SFX.error(); return false; }
+    this.state.heroes[h] = lv + 1; SFX.levelUp(); this.dirty = true; return true;
+  },
+  // ---------- 任务 ----------
+  quests() { return QUESTS.filter(q => !this.state.questDone.includes(q.id)).slice(0, 3).map(q => ({ q, cur: Math.min(q.need, q.cur(this.state)), ok: q.cur(this.state) >= q.need })); },
+  claimQuest(id) {
+    const e = this.quests().find(x => x.q.id === id); if (!e || !e.ok) return false;
+    this.state.questDone.push(id); for (const r in e.q.reward) this.gain(r, e.q.reward[r]); this.addXp(60); SFX.win(); this.save(); return true;
   },
 
   // ---------- 查询 ----------
@@ -235,14 +257,14 @@ const Game = {
     const b = this.addBuilding(type, 1, x, y);
     const t = def.levels[0].time;
     if (t > 0) { b.level = 0; b.upgrading = { remain: t, total: t, toLevel: 1 }; SFX.build(); }
-    else SFX.done();
+    else { SFX.done(); this.state.stats.builds++; }
     this.dirty = true;
     return b;
   },
   upgradeInfo(b) {
     const def = this.bDef(b);
     const nextLv = b.level + 1;
-    if (b.type === 'builder_hut') return { can: false, why: '无法升级' };
+    if (b.type === 'builder_hut' || b.type === 'hero_altar') return { can: false, why: '' };
     if (nextLv > def.levels.length) return { can: false, why: '已达最高等级' };
     if (b.type !== 'town_hall' && b.type !== 'wall' && nextLv > this.thLevel() + 2) return { can: false, why: '需要更高级的大本营' };
     if (b.type === 'wall' && nextLv > this.thLevel()) return { can: false, why: '需要更高级的大本营' };
@@ -388,10 +410,10 @@ const Game = {
     if (b.stored < 1) return;
     const res = b.type === 'gold_mine' ? 'gold' : 'elixir';
     const amount = Math.floor(b.stored);
-    b.stored = 0;
+    b.stored = 0; this.state.stats.collects++;
     this.gain(res, amount);
     SFX.coin();
-    Render.floatText(b, '+' + fmt(amount), res === 'gold' ? '#ffd800' : '#e879e8');
+    Render.collectFx(b, res, amount);
   },
 
   // ---------- 每帧经济与计时 ----------
@@ -413,7 +435,7 @@ const Game = {
           b.level = b.upgrading.toLevel;
           const cost = def.levels[b.level - 1].cost;
           this.addXp(Math.sqrt((cost.gold || 0) + (cost.elixir || 0)));
-          b.upgrading = null;
+          b.upgrading = null; s.stats.builds++; Render.levelUpFx && Render.levelUpFx(b);
           UI.toast(`${def.name} 升到 ${b.level} 级！`);
           SFX.done();
           this.dirty = true;
@@ -427,7 +449,7 @@ const Game = {
         if (o.clearing.remain <= 0) {
           const def = OBSTACLES.find(d => d.key === o.key);
           const gems = def.gems[0] + Math.floor(Math.random() * (def.gems[1] - def.gems[0] + 1));
-          if (gems > 0) { this.gain('gems', gems); UI.toast(`获得 💎${gems} 宝石！`); }
+          if (gems > 0) { this.gain('gems', gems); UI.toast(`清理时发现了 ${gems} 颗宝石！`); }
           this.addXp(10);
           s.obstacles = s.obstacles.filter(x => x !== o);
           SFX.done();
@@ -441,7 +463,7 @@ const Game = {
       const q = s.trainQueue[0];
       q.remain -= dt * speed;
       if (q.remain <= 0) {
-        if (this.armyHousing() - TROOPS[q.type].housing + TROOPS[q.type].housing <= this.campCapacity()) {
+        if (this.armyHousing() <= this.campCapacity()) {
           s.army[q.type] = (s.army[q.type] || 0) + 1;
         }
         s.trainQueue.shift();

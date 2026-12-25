@@ -1,93 +1,64 @@
-const assert=require('node:assert/strict');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const fs=require('node:fs');
-(async()=>{
-  fs.mkdirSync('artifacts',{recursive:true});
-  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||undefined});
-  try{
-    const page=await browser.newPage({viewport:{width:1440,height:900}});
-    const errors=[],missing=[];
-    page.on('pageerror',e=>errors.push(e.message));
-    page.on('response',r=>{if(r.status()>=400&&!r.url().endsWith('favicon.ico'))missing.push(r.url());});
-    await page.goto(process.env.BASE_URL || 'http://127.0.0.1:8277');
-    await page.waitForFunction(()=>G.Classic.loaded>=132);
-    await page.evaluate(()=>document.fonts.ready);
-    assert.deepEqual(await page.evaluate(()=>G.Classic.failed),[]);
-    assert.equal(await page.evaluate(()=>G.Game.thLevel()),6);
-    assert.deepEqual(await page.evaluate(()=>G.Game.state.buildings.filter(b=>!G.Game.canPlace(b.x,b.y,BUILDINGS[b.type].size,b)).map(b=>b.type)),[]);
-    await page.screenshot({path:'artifacts/village-desktop.png'});
-    // Clicking the town hall's roof must select the town hall, not a building behind it.
-    const roof=await page.evaluate(()=>{const p=G.Render.iso(20,20);return{x:G.Render.cam.x+p.x*G.Render.cam.scale,y:G.Render.cam.y+(p.y-80)*G.Render.cam.scale};});
-    await page.mouse.click(roof.x,roof.y);
-    assert.equal(await page.evaluate(()=>G.Render.selectedBuilding?.type),'town_hall');
-    const drop=await page.evaluate(()=>{const p=G.Render.iso(36,36);return{x:G.Render.cam.x+p.x*G.Render.cam.scale,y:G.Render.cam.y+p.y*G.Render.cam.scale};});
-    await page.mouse.move(roof.x,roof.y);await page.mouse.down();await page.mouse.move(drop.x,drop.y,{steps:12});await page.mouse.up();
-    assert.deepEqual(await page.evaluate(()=>{const b=G.Game.state.buildings.find(b=>b.type==='town_hall');return[b.x,b.y];}),[34,34]);
-    await page.evaluate(()=>{const b=G.Game.state.buildings.find(b=>b.type==='town_hall');b.x=18;b.y=18;});
-    await page.keyboard.press('Escape');
-    await page.click('#btn-army');
-    const before=await page.evaluate(()=>G.Game.state.army.barbarian);
-    await page.click('[data-act="train"][data-type="barbarian"]');
-    await page.evaluate(()=>G.Game.tickEconomy(30));
-    assert.equal(await page.evaluate(()=>G.Game.state.army.barbarian),before+1);
-    await page.screenshot({path:'artifacts/army-desktop.png'});
-    await page.keyboard.press('Escape');
-    // Economy, builder occupancy, completion, valid placement, and resource collection.
-    const economic=await page.evaluate(()=>{
-      const game=G.Game,b=game.state.buildings.find(b=>b.type==='gold_mine'),old=b.level;
-      const started=game.startUpgrade(b),busy=game.builderBusy();
-      if(b.upgrading)game.tickEconomy(b.upgrading.remain+1);
-      b.stored=100;const gold=game.state.gold;game.collect(b);
-      const spot=game.findFreeSpot(3),placed=spot&&game.placeNew('gold_mine',spot.x,spot.y);
-      return{started,busy,level:b.level,old,collected:game.state.gold>=gold,placed:!!placed};
-    });
-    assert(economic.started);assert.equal(economic.busy,1);assert.equal(economic.level,economic.old+1);assert(economic.collected);assert(economic.placed);
-    await page.click('#btn-shop');await page.screenshot({path:'artifacts/shop-desktop.png'});await page.keyboard.press('Escape');
-    await page.click('#btn-attack');
-    assert(await page.evaluate(()=>!!G.Render.previewEnemy));
-    await page.screenshot({path:'artifacts/scout-desktop.png'});
-    await page.click('#btn-fight');
-    assert(await page.evaluate(()=>G.Battle.active));
-    const reject=await page.evaluate(()=>{const b=G.Battle.buildings.find(b=>b.type==='town_hall');const n=G.Battle.army.barbarian;return !G.Battle.deploy('barbarian',b.x+1,b.y+1)&&G.Battle.army.barbarian===n;});assert(reject);
-    await page.click('.deploy-card[data-type="barbarian"]');
-    const spawn=await page.evaluate(()=>{for(let y=3;y<37;y++)for(let x=3;x<37;x++){if(!G.Battle.allowGrid[y*GRID+x])continue;const p=G.Render.iso(x+.5,y+.5),sx=G.Render.cam.x+p.x*G.Render.cam.scale,sy=G.Render.cam.y+p.y*G.Render.cam.scale;if(sx>250&&sx<1150&&sy>180&&sy<680)return{x:sx,y:sy};}});
-    assert(spawn);await page.mouse.move(spawn.x,spawn.y);await page.mouse.down();await page.waitForTimeout(850);await page.mouse.up();
-    assert((await page.evaluate(()=>G.Battle.usedTroops.barbarian))>=3);
-    const simulation=await page.evaluate(()=>{
-      const initial=G.Battle.troops.map(t=>({x:t.x,y:t.y}));
-      for(let i=0;i<900;i++)G.Battle.update(1/30);
-      return{time:G.Battle.time,moved:G.Battle.troops.some((t,i)=>Math.hypot(t.x-initial[i].x,t.y-initial[i].y)>.5),damage:G.Battle.buildings.some(b=>b.hp<b.maxHp)||G.Battle.troops.some(t=>t.hp<t.maxHp)};
-    });
-    assert(simulation.time<151);assert(simulation.moved);assert(simulation.damage);
-    await page.screenshot({path:'artifacts/battle-desktop.png'});
-    // Exercise destruction, three-star scoring and the reset between consecutive fights.
-    const combat=await page.evaluate(()=>{
-      const battle=G.Battle;
-      for(const b of battle.buildings)battle.damageBuilding(b,b.hp+1);
-      battle.update(.1);
-      return{ended:battle.ended,stars:battle.stars,percent:battle.percent,result:battle.result};
-    });
-    assert.equal(combat.stars,3);assert.equal(combat.percent,100);assert(combat.ended);
-    await page.click('#btn-back-home');
-    await page.evaluate(()=>{G.Battle.start(G.EnemyGen.generate(6,850));});
-    assert.equal(await page.evaluate(()=>G.Battle.thDestroyed),false);
-    assert.equal(await page.evaluate(()=>G.Battle.stars),0);
-    await page.evaluate(()=>{G.Battle.exit();G.UI.updateHUD();});
-    // Preserve an existing profile through demo entry and restore.
-    await page.evaluate(()=>{G.Game.state.classicDemo=false;G.Game.state.gold=44321;G.Game.save();});
-    await page.reload();await page.waitForFunction(()=>G.Classic.loaded>=132);
-    await page.click('#btn-help');await page.click('#btn-demo');
-    assert.equal(await page.evaluate(()=>G.Game.state.gold),72000);
-    await page.click('#btn-help');await page.click('#btn-restore');
-    assert.equal(await page.evaluate(()=>G.Game.state.gold),44321);
-    await page.reload();assert.equal(await page.evaluate(()=>G.Game.state.gold),44321);
-    await page.setViewportSize({width:390,height:844});
-    await page.waitForFunction(()=>G.Render.canvas.width===390&&G.Render.cam.x===195);
-    await page.screenshot({path:'artifacts/village-mobile.png'});
-    await page.click('#btn-shop');assert(await page.locator('#panel-shop').isVisible());await page.screenshot({path:'artifacts/shop-mobile.png'});
-    await page.keyboard.press('Escape');await page.click('#btn-sound');assert.equal(await page.evaluate(()=>G.Classic.music.paused),true);
-    assert.deepEqual(errors,[]);assert.deepEqual(missing,[]);
-    const summary={passed:true,checks:['asset loading','nonoverlapping village','roof picking','building drag','training','upgrade builders','construction placement','collection','shop','enemy scouting','red-zone rejection','hold deployment','troop movement and damage','three-star result','consecutive battle reset','profile backup and restoration','reload persistence','mobile resize and UI','sound mute'],errors,missing};
-    fs.writeFileSync('artifacts/smoke-results.json',JSON.stringify(summary,null,2));console.log(JSON.stringify(summary));
-  }finally{await browser.close();}
-})().catch(e=>{console.error(e);process.exitCode=1;});
+// 端到端检查：自带静态服务器，四组流程在独立浏览器环境里并行跑，约 30 秒。
+// CHROME_PATH 可指定浏览器；PLAYWRIGHT_MODULE 可指定 Playwright 位置。
+const assert = require('node:assert/strict'), fs = require('node:fs'), http = require('node:http'), path = require('node:path');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const ROOT = path.join(__dirname, '..'), OUT = path.join(ROOT, 'artifacts'), TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const chrome = process.env.CHROME_PATH || ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome'].find(p => fs.existsSync(p));
+const server = http.createServer((q, s) => { const f = path.join(ROOT, decodeURIComponent(q.url.split('?')[0]).replace(/\/$/, '/index.html')); if (!f.startsWith(ROOT)) { s.writeHead(403); return s.end(); } fs.readFile(f, (e, d) => { s.writeHead(e ? 404 : 200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); s.end(e ? '' : d); }); });
+const checks = [], ok = n => { checks.push(n); };
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true }); await new Promise(r => server.listen(0, '127.0.0.1', r)); const URL0 = `http://127.0.0.1:${server.address().port}/`;
+  const browser = await chromium.launch({ headless: true, executablePath: chrome, args: ['--use-angle=' + (process.platform === 'win32' ? 'd3d11' : 'default'), '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
+  const open = async (viewport = { width: 1440, height: 900 }) => {
+    const ctx = await browser.newContext({ viewport }), page = await ctx.newPage(); await page.addInitScript(() => localStorage.setItem('clash_quality', 'high')); page.errs = []; page.on('pageerror', e => page.errs.push(e.message)); page.on('console', m => { if (m.type() === 'error') page.errs.push(m.text()); }); page.on('response', r => { if (r.status() >= 400) page.errs.push(r.status() + ' ' + r.url()); });
+    await page.goto(URL0); await ready(page); return page;
+  }, ready = p => p.waitForFunction(() => window.G && G.Main.ready && !document.getElementById('boot'), null, { timeout: 45000 }), at = (p, x, y, h = 0) => p.evaluate(([x, y, h]) => { for (let i = 0; i < 90; i++) G.Render.updateCam(0.05); return G.Render.gridToScreen(x, y, h); }, [x, y, h]), done = p => { assert.deepEqual(p.errs, []); return p.context().close(); };
+
+  const village = async () => {
+    const p = await open(); assert.equal(await p.evaluate(() => G.Game.thLevel()), 6); assert.deepEqual(await p.evaluate(() => G.Game.state.buildings.filter(b => !G.Game.canPlace(b.x, b.y, BUILDINGS[b.type].size, b)).map(b => b.type)), []); ok('体验村庄无重叠'); await p.waitForTimeout(3500); await p.screenshot({ path: path.join(OUT, 'village-desktop.png') });
+    let q = await at(p, 20, 20, 3); await p.mouse.click(q.x, q.y); assert.equal(await p.evaluate(() => G.Render.selectedBuilding?.type), 'town_hall'); ok('点击屋顶选中建筑');
+    await p.evaluate(() => { const b = G.Game.state.buildings.find(b => b.type === 'laboratory'); G.Render.selectedBuilding = b; window.B0 = b; }); const b0 = await p.evaluate(() => [B0.x, B0.y]); q = await at(p, b0[0] + 1.5, b0[1] + 1.5, 0.8); const q2 = await at(p, b0[0] + 1.5, b0[1] - 13 + 1.5 + 13, 0.8); assert.deepEqual(q, q2);
+    const free = await p.evaluate(() => { for (let y = 1; y < 36; y++) for (let x = 1; x < 36; x++) if (Math.hypot(x - B0.x, y - B0.y) > 4 && G.Game.canPlace(x, y, 3, B0)) return [x, y]; }); const from = await at(p, b0[0] + 1.5, b0[1] + 1.5, 0.8), g0 = await p.evaluate(({ x, y }) => { const g = G.Render.screenToGrid(x, y); return [g.gx, g.gy]; }, from), to = await at(p, g0[0] + free[0] - b0[0], g0[1] + free[1] - b0[1]);
+    await p.mouse.move(from.x, from.y); await p.mouse.down(); await p.mouse.move(to.x, to.y, { steps: 10 }); await p.mouse.up(); assert.deepEqual(await p.evaluate(() => [B0.x, B0.y]), free); ok('拖动搬迁建筑'); await p.keyboard.press('Escape');
+    const mine = await p.evaluate(() => { const b = G.Game.state.buildings.find(b => b.type === 'gold_mine'); b.stored = 900; return [b.x + 1.5, b.y + 1.5, G.Game.state.gold]; }); q = await at(p, mine[0] - 0.4, mine[1] - 0.4, 0.9); await p.mouse.click(q.x, q.y); assert((await p.evaluate(() => G.Game.state.gold)) >= mine[2] + 900); ok('点击收集资源');
+    await p.keyboard.press('Escape'); const army = await p.evaluate(() => G.Game.state.army.barbarian); await p.click('#btn-army'); await p.click('[data-a="train"][data-t="barbarian"]'); await p.evaluate(() => G.Game.tickEconomy(30)); assert.equal(await p.evaluate(() => G.Game.state.army.barbarian), army + 1); await p.screenshot({ path: path.join(OUT, 'army-desktop.png') }); await p.keyboard.press('Escape'); ok('训练部队');
+    const eco = await p.evaluate(() => { const g = G.Game, b = g.state.buildings.find(b => b.type === 'gold_mine'), old = b.level; g.state.gems = 9999; g.state.elixir = 99999; const s = g.startUpgrade(b), busy = g.builderBusy(); g.finishNow(b); g.tickEconomy(0.1); return { s, busy, up: b.level - old }; }); assert.deepEqual(eco, { s: true, busy: 1, up: 1 }); ok('升级与工人占用');
+    await p.click('#btn-shop'); await p.click('#shop-grid .item:last-child'); assert.equal(await p.evaluate(() => G.Main.placementType), 'wall'); const w = await p.evaluate(() => [G.Render.placement.x, G.Render.placement.y, G.Game.countType('wall')]); q = await at(p, w[0] + 0.5, w[1] + 0.5); await p.mouse.click(q.x, q.y); assert.equal(await p.evaluate(() => G.Game.countType('wall')), w[2] + 1); await p.keyboard.press('Escape'); ok('商店购买并放置城墙');
+    await p.click('#btn-hero'); await p.click('[data-h="chief"][data-a="up"]'); await p.click('[data-h="ranger"][data-a="use"]'); assert.deepEqual(await p.evaluate(() => [G.Game.state.heroes.chief, G.Game.state.hero]), [2, 'ranger']); await p.screenshot({ path: path.join(OUT, 'hero-desktop.png') }); await p.keyboard.press('Escape'); ok('英雄升级与切换');
+    await p.evaluate(() => { G.Game.state.stats.collects = 3; G.Game.state.gold = 100; G.UI.updateHUD(); }); await p.click('.quest.ok'); assert((await p.evaluate(() => G.Game.state.gold)) >= 3100); ok('领取任务奖励');
+    // 旧版存档升级 + 备份恢复 + 刷新保留
+    await p.evaluate(() => { const s = G.Game.state; for (const k of ['heroes', 'hero', 'night', 'questDone', 'exped', 'stats']) delete s[k]; s.buildings = s.buildings.filter(b => b.type !== 'hero_altar'); s.gold = 44321; s.soundOn = false; localStorage.setItem(SAVE_KEY, JSON.stringify(s)); G.Game.save = () => {}; }); await p.reload(); await ready(p); assert.deepEqual(await p.evaluate(() => [G.Game.state.gold, G.Game.heroReady(), G.SFX.enabled]), [44321, true, false]); ok('旧存档自动升级并补发祭坛');
+    await p.click('#btn-help'); await p.click('#btn-demo'); await p.click('#cf-yes'); assert.equal(await p.evaluate(() => G.Game.state.gold), 72000); await p.click('#btn-help'); await p.click('#btn-restore'); await p.click('#cf-yes'); assert.equal(await p.evaluate(() => G.Game.state.gold), 44321); ok('备份与恢复村庄'); await done(p);
+  };
+
+  const raid = async () => {
+    const p = await open(); await p.click('#btn-attack'); assert(await p.evaluate(() => !!G.Render.previewEnemy)); await p.evaluate(() => { G.UI.currentEnemy = G.EnemyGen.generate(6, 850, { seed: 154, th: 5, biome: 'autumn' }); G.UI.renderSearch(); }); await p.waitForTimeout(1200); await p.screenshot({ path: path.join(OUT, 'scout-desktop.png') }); ok('侦察敌岛'); await p.click('#btn-fight'); assert(await p.evaluate(() => G.Battle.active));
+    assert(await p.evaluate(() => { const b = G.Battle.buildings.find(b => b.type === 'town_hall'), n = G.Battle.army.barbarian; return !G.Battle.deploy('barbarian', b.cx, b.cy) && G.Battle.army.barbarian === n; })); ok('红区禁止下兵');
+    const spot = await p.evaluate(() => { for (let i = 0; i < 90; i++) G.Render.updateCam(0.05); let best; for (let y = 24; y < 39; y++) for (let x = 24; x < 39; x++) if (G.Battle.allowGrid[y * GRID + x]) { const s = G.Render.gridToScreen(x + 0.5, y + 0.5); if (s.y < 700 && s.x > 300 && s.x < 1150 && document.elementFromPoint(s.x, s.y)?.id === 'game') best = s; } return best; }); assert(spot); await p.click('.dep[data-t="giant"]'); await p.mouse.move(spot.x, spot.y); await p.mouse.down(); await p.waitForTimeout(1300); await p.mouse.up(); assert((await p.evaluate(() => G.Battle.usedTroops.giant)) >= 3); ok('按住连续下兵');
+    await p.keyboard.press('h'); await p.mouse.click(spot.x, spot.y); assert(await p.evaluate(() => !!G.Battle.hero)); await p.click('.dep[data-t="barbarian"]'); for (let i = 0; i < 4; i++) await p.mouse.click(spot.x + i * 6, spot.y); await p.keyboard.press('h');
+    const m0 = await p.evaluate(() => [G.Battle.hero.x, G.Battle.hero.y]); await p.mouse.click(spot.x - 60, spot.y); assert.equal(await p.evaluate(() => G.Battle.hero.cmd?.kind || 'done'), 'move'); await p.evaluate(() => { for (let i = 0; i < 45; i++) G.Battle.update(1 / 30); }); const m1 = await p.evaluate(() => [G.Battle.hero.x, G.Battle.hero.y]); assert(Math.hypot(m0[0] - m1[0], m0[1] - m1[1]) > 0.5); ok('指挥英雄移动');
+    await p.keyboard.press('3'); assert(await p.evaluate(() => G.Battle.hero.cd[2] > 0 && G.Game.state.stats.skills === 1)); ok('快捷键释放技能');
+    const f = await p.evaluate(() => { const B = G.Battle; B.zeal = 100; const n = B.units.length; const t = B.buildings.find(b => b.type === 'elixir_storage'); const r = B.orderRally(t); const near = B.units.filter(u => u.side === 'atk' && !u.dead && !u.hero && u.target === t).length; let s; for (let i = 0; i < GRID * GRID; i++) if (B.allowGrid[i]) { s = [i % GRID + 0.5, Math.floor(i / GRID) + 0.5]; break; } const d = B.airdrop(...s); for (let i = 0; i < 40; i++) B.update(1 / 30); return { r, near, d, more: B.units.length - n, zeal: B.zeal }; }); assert(f.r && f.near > 0 && f.d && f.more >= 6 && f.zeal < 60); ok('集火与空投');
+    const c = await p.evaluate(() => { const B = G.Battle, e = B.buildings.find(b => b.type === 'elixir_storage' && !b.destroyed), n0 = B.buildings.filter(b => b.hp < b.maxHp).length; B.damageBuilding(e, 1e6); for (let i = 0; i < 12; i++) B.update(1 / 30); return { more: B.buildings.filter(b => b.hp < b.maxHp).length - n0, chains: B.chains }; }); assert(c.more > 1 && c.chains >= 1); ok('圣水瓶殉爆'); await p.evaluate(() => { const B = G.Battle; B.stars = 0; for (const t of ['barbarian', 'archer', 'wizard', 'wall_breaker']) for (let k = 0; k < 20; k++) { const x = 25 + Math.random() * 12, y = 25 + Math.random() * 13; if (B.allowGrid[Math.floor(y) * GRID + Math.floor(x)]) B.deploy(t, x, y); } for (let i = 0; i < 30 * 11; i++) B.update(1 / 30); G.Render.look(24, 26, 62); }); await p.waitForTimeout(1300); await p.screenshot({ path: path.join(OUT, 'battle-desktop.png') });
+    const r = await p.evaluate(() => { const B = G.Battle; for (const b of B.buildings) B.damageBuilding(b, 1e6); for (let i = 0; i < 90; i++) B.update(1 / 30); return { e: B.ended, s: B.stars, p: B.percent, a: G.Game.state.army }; }); assert(r.e); assert.equal(r.s, 3); assert.equal(r.p, 100); assert(r.a.giant > 0); ok('三星结算与部队归队'); await p.waitForTimeout(900); await p.screenshot({ path: path.join(OUT, 'result-desktop.png') });
+    await p.click('#btn-back-home'); assert.deepEqual(await p.evaluate(() => { G.Battle.start(G.EnemyGen.generate(6, 850)); const r = [G.Battle.thDestroyed, G.Battle.stars, G.Battle.percent]; G.Battle.exit(); return r; }), [false, 0, 0]); ok('连续战斗状态重置'); await done(p);
+  };
+
+  const night = async () => {
+    const p = await open(); await p.click('#btn-night'); await p.click('#btn-night-go'); assert.equal(await p.evaluate(() => G.Battle.mode), 'night'); const perk = await p.evaluate(() => { const N = G.Night, B = G.Battle; let i = 0; for (; i < 30 * 150 && N.phase !== 'perk'; i++) B.update(1 / 30); return [N.phase, B.kills]; }); assert.equal(perk[0], 'perk'); assert(perk[1] > 0); ok('防御塔击退第一波'); await p.waitForSelector('.pick .pc', { timeout: 5000 }); await p.screenshot({ path: path.join(OUT, 'perk-desktop.png') }); await p.click('.pick .pc'); assert.equal(await p.evaluate(() => Object.keys(G.Night.perks).length), 1); ok('战术三选一');
+    await p.evaluate(() => { const N = G.Night, B = G.Battle; N.wave = 1; N.waves[1].units.push('brute', 'brute', 'bat', 'bat'); for (let i = 0; i < 30 * 15; i++) B.update(1 / 30); }); await p.waitForTimeout(1200); await p.screenshot({ path: path.join(OUT, 'night-desktop.png') });
+    const r = await p.evaluate(() => { const N = G.Night, B = G.Battle, home = JSON.stringify(G.Game.state.buildings.map(b => [b.type, b.level])), gems = G.Game.state.gems; N.wave = N.waves.length - 1; N.spawnQ = []; for (const u of B.units) if (u.side === 'atk') B.damageUnit(u, 1e9); for (let i = 0; i < 60 && !B.ended; i++) B.update(1 / 30); return { e: B.ended, n: G.Game.state.night, g: G.Game.state.gems - gems, same: home === JSON.stringify(G.Game.state.buildings.map(b => [b.type, b.level])) }; }); assert(r.e && r.same && r.g > 0); assert.equal(r.n, 2); ok('守夜胜利、奖励与村庄完好'); await p.click('#btn-back-home');
+    assert(await p.evaluate(() => { G.Night.begin(); G.Battle.damageBuilding(G.Night.th, 1e9); G.Night.phase = 'fight'; G.Battle.update(1 / 30); const r = G.Battle.ended && G.Game.state.night === 2; return r; })); ok('大本营失守判负'); await p.click('#btn-back-home'); await done(p);
+  };
+
+  const exped = async () => {
+    const p = await open(); await p.click('#btn-exped'); await p.click('.pc[data-k="iron"]'); await p.waitForTimeout(400); await p.screenshot({ path: path.join(OUT, 'exped-desktop.png') }); const home = await p.evaluate(() => JSON.stringify(G.Game.state.army)); await p.click('.node.can'); await p.click('#btn-fight'); assert.equal(await p.evaluate(() => G.Battle.mode), 'exped');
+    await p.evaluate(() => { const B = G.Battle; for (let i = 0; i < GRID * GRID; i++) if (B.allowGrid[i]) { B.deploy('archer', i % GRID + 0.5, Math.floor(i / GRID) + 0.5); break; } for (const b of B.buildings) B.damageBuilding(b, 1e6); for (let i = 0; i < 90; i++) B.update(1 / 30); }); await p.click('#btn-back-home'); assert.equal(await p.evaluate(() => JSON.stringify(G.Game.state.army)), home); assert.equal(await p.evaluate(() => G.Expedition.r.pending.kind), 'spoils'); ok('远征战斗不占用村庄部队'); await p.click('[data-c="0"]'); assert.equal(await p.evaluate(() => G.Expedition.r.pending), null); ok('战利品选择');
+    const run = await p.evaluate(() => { const E = G.Expedition, B = G.Battle, log = []; let g = 0; while (E.r && g++ < 40) { const r = E.r; if (r.pending) { r.pending.kind === 'event' ? E.event(1) : E.choose(0); continue; } const l = r.layer + 1, i = r.layers[l].findIndex((n, i) => E.can(l, i)), N = r.layers[l][i]; if (i < 0) return 'dead end'; log.push(N.type); if (['battle', 'elite', 'boss'].includes(N.type)) { r.target = [l, i]; E.fight(N, E.enemyFor(N, l)); if (N.type === 'boss') { B.begin(); if (!B.units.some(u => u.boss)) return 'no boss'; } for (const b of B.buildings) B.damageBuilding(b, 1e6); for (let k = 0; k < 90; k++) B.update(1 / 30); B.exit(); } else E.enter(l, i); } G.UI.hide('panel-result'); return { n: log.length, runs: G.Game.state.stats.runs, over: !G.Game.state.exped }; }); assert.deepEqual(run, { n: 7, runs: 1, over: true }); ok('远征全程可通关'); await done(p);
+    const m = await open({ width: 390, height: 844 }); await m.waitForTimeout(3200); await m.screenshot({ path: path.join(OUT, 'village-mobile.png') }); await m.click('#btn-shop'); assert(await m.locator('#panel-shop').isVisible()); await m.screenshot({ path: path.join(OUT, 'shop-mobile.png') }); assert(await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); ok('手机布局'); await done(m);
+  };
+
+  const res = await Promise.allSettled([village(), raid(), night(), exped()]); await browser.close(); server.close(); const bad = res.map((r, i) => r.status === 'rejected' ? ['village', 'raid', 'night', 'exped'][i] + ': ' + (r.reason.stack || r.reason) : null).filter(Boolean);
+  fs.writeFileSync(path.join(OUT, 'smoke-results.json'), JSON.stringify({ passed: !bad.length, count: checks.length, checks, failures: bad }, null, 2)); console.log(checks.length + ' 项通过：' + checks.join('、')); if (bad.length) { console.error(bad.join('\n\n')); process.exitCode = 1; }
+})().catch(e => { console.error(e); process.exit(1); });

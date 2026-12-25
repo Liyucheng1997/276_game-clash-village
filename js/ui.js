@@ -1,471 +1,127 @@
-// ============ UI 层 ============
+// ============ 界面 ============
 const UI = {
-  shopCat: 'resource',
-  currentEnemy: null,
-
-  $(id) { return document.getElementById(id); },
+  shopCat: 'defense', armyTab: 'train', currentEnemy: null, $(id) { return document.getElementById(id); }, assetIcon(t) { return ic(t); },
+  show(id) { this.$(id).classList.remove('hidden'); }, hide(id) { this.$(id).classList.add('hidden'); }, isOpen(id) { return !this.$(id).classList.contains('hidden'); },
+  panels: ['panel-shop', 'panel-army', 'panel-hero', 'panel-exped', 'panel-night', 'panel-settings', 'panel-building'],
 
   init() {
-    this.$('btn-shop').onclick = () => { SFX.click(); this.toggleShop(); };
-    this.$('btn-army').onclick = () => { SFX.click(); this.toggleArmy(); };
-    this.$('btn-attack').onclick = () => { SFX.click(); this.openSearch(); };
-    this.$('btn-end-battle').onclick = () => {
-      SFX.click();
-      this.confirm('确定要结束战斗吗？', () => Battle.endBattle('主动结束'));
-    };
-    this.$('btn-sound').onclick = () => {
-      const on = SFX.toggle();
-      Game.state.soundOn = on;
-      this.$('btn-sound').textContent = on ? '🔊' : '🔇';
-    };
-    document.querySelectorAll('.close-x').forEach(btn => {
-      btn.onclick = () => { SFX.click(); this.$(btn.dataset.close).classList.add('hidden'); if (btn.dataset.close === 'panel-building') Render.selectedBuilding = null; };
-    });
+    const on = (id, fn) => { this.$(id).onclick = () => { SFX.click(); fn(); }; };
+    on('btn-shop', () => this.toggle('panel-shop', () => this.renderShop())); on('btn-army', () => this.toggleArmy()); on('btn-hero', () => this.toggle('panel-hero', () => this.renderHero())); on('btn-attack', () => this.openSearch()); on('btn-exped', () => this.showExped()); on('btn-night', () => this.showNight());
+    on('btn-home', () => Render.center()); on('btn-rot', () => Render.rotate(Math.PI / 4)); on('btn-zoom-in', () => Main.zoomAt(innerWidth / 2, innerHeight / 2, 1.28)); on('btn-zoom-out', () => Main.zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.28)); on('btn-help', () => this.toggle('panel-settings', () => this.renderSettings()));
+    on('btn-end-battle', () => this.confirm(Battle.mode === 'night' ? '放弃今晚的守夜？' : Battle.mode === 'exped' && !Battle.stars ? '现在撤退，本次远征会直接结束。确定吗？' : '确定要撤退吗？', () => { Battle.active && Battle.endBattle('主动撤退'); })); on('btn-speed', () => { Battle.speed = Battle.speed === 1 ? 2 : 1; this.$('btn-speed').textContent = Battle.speed + '×'; });
+    on('ord-rally', () => this.pickOrder('rally')); on('ord-drop', () => this.pickOrder('drop')); on('chip-builder', () => { const b = Game.state.buildings.find(b => b.upgrading); if (b) Main.focusBuilding(b); else this.toast(`${Game.builderFree()} 名工人空闲中`); }); on('chip-th', () => Main.focusBuilding(Game.state.buildings.find(b => b.type === 'town_hall')));
+    document.querySelectorAll('.x').forEach(b => { b.onclick = () => { SFX.click(); this.hide(b.dataset.close); if (b.dataset.close === 'panel-building') Render.selectedBuilding = null; this.sync(); }; });
   },
+  toast(msg) { const w = this.$('toast-wrap'); if (w.lastChild && w.lastChild.textContent === msg && w.lastChild.t > Date.now() - 900) return; const el = document.createElement('div'); el.className = 'toast'; el.textContent = msg; el.t = Date.now(); w.appendChild(el); while (w.children.length > 3) w.firstChild.remove(); setTimeout(() => el.remove(), 2600); },
+  confirm(text, yes) { const w = this.$('confirm-wrap'); w.classList.remove('hidden'); w.innerHTML = `<div class="card small"><p>${text}</p><div class="acts c"><button class="btn red" id="cf-yes">确定</button><button class="btn" id="cf-no">取消</button></div></div>`; this.$('cf-yes').onclick = () => { w.classList.add('hidden'); yes(); }; this.$('cf-no').onclick = () => w.classList.add('hidden'); },
+  closeAll() { this.panels.forEach(p => this.hide(p)); Render.selectedBuilding = null; if (Render.previewEnemy) { Render.previewEnemy = null; Render.center(); } this.hide('scout'); this.sync(); },
+  toggle(id, fn) { const open = this.isOpen(id); this.closeAll(); if (!open) { this.show(id); fn && fn(); } this.sync(); },
+  sync() { const m = this.panels.some(p => p !== 'panel-building' && this.isOpen(p)); document.body.classList.toggle('modal-open', m); document.body.classList.toggle('in-battle', Battle.active); document.body.classList.toggle('scouting', !!Render.previewEnemy); document.body.classList.toggle('has-sheet', this.isOpen('panel-building')); },
+  fly(b, res) { const p = Render.gridToScreen(b.x + 1.5, b.y + 1.5, 2.4), t = document.querySelector('.rb.' + res + ' .ic').getBoundingClientRect(); for (let i = 0; i < 7; i++) { const e = document.createElement('i'); e.className = 'ic ic-' + res + ' fly'; e.style.left = p.x + (Math.random() - 0.5) * 60 + 'px'; e.style.top = p.y + (Math.random() - 0.5) * 50 + 'px'; document.body.appendChild(e); setTimeout(() => { e.style.transform = `translate(${t.left + t.width / 2 - parseFloat(e.style.left)}px,${t.top + t.height / 2 - parseFloat(e.style.top)}px) scale(.7)`; e.style.opacity = 0.2; }, 60 + i * 45); setTimeout(() => e.remove(), 900 + i * 45); } },
 
-  toast(msg) {
-    const el = document.createElement('div');
-    el.className = 'toast';
-    el.textContent = msg;
-    this.$('toast-wrap').appendChild(el);
-    setTimeout(() => el.remove(), 2700);
-  },
-
-  confirm(text, onYes) {
-    const wrap = this.$('confirm-wrap');
-    wrap.classList.remove('hidden');
-    wrap.innerHTML = `<div class="confirm-box"><div class="cb-text">${text}</div>
-      <div class="center-row">
-        <button class="act-btn danger" id="cf-yes">确定</button>
-        <button class="act-btn blue" id="cf-no">取消</button>
-      </div></div>`;
-    this.$('cf-yes').onclick = () => { wrap.classList.add('hidden'); onYes(); };
-    this.$('cf-no').onclick = () => wrap.classList.add('hidden');
-  },
-
-  closeAll() {
-    ['panel-shop','panel-army','panel-search','panel-building'].forEach(id => this.$(id).classList.add('hidden'));
-    Render.selectedBuilding = null;
-  },
-
-  // ---------- HUD ----------
+  // ---------- 村庄 HUD ----------
   updateHUD() {
-    const s = Game.state;
-    const gCap = Game.storageCap('gold'), eCap = Game.storageCap('elixir');
-    this.$('gold-num').textContent = fmt(s.gold);
-    this.$('elixir-num').textContent = fmt(s.elixir);
-    this.$('gem-num').textContent = fmt(s.gems);
-    this.$('gold-fill').style.width = Math.min(100, s.gold / Math.max(1, gCap) * 100) + '%';
-    this.$('elixir-fill').style.width = Math.min(100, s.elixir / Math.max(1, eCap) * 100) + '%';
-    this.$('trophy-num').textContent = s.trophies;
-    this.$('level-num').textContent = Game.playerLevel();
-    this.$('builder-num').textContent = `${Game.builderFree()}/${Game.builderTotal()}`;
-    // 工人任务列表
-    const jobs = [];
-    for (const b of s.buildings) {
-      if (b.upgrading) jobs.push({ label: `${BUILDINGS[b.type].icon}${BUILDINGS[b.type].name}→${b.upgrading.toLevel}级 ${fmtTime(b.upgrading.remain)}`, ref: b });
-    }
-    for (const o of s.obstacles) {
-      if (o.clearing) jobs.push({ label: `🔨清理障碍 ${fmtTime(o.clearing.remain)}`, ref: null });
-    }
-    if (s.research) {
-      const def = TROOPS[s.research.type] || SPELLS[s.research.type];
-      jobs.push({ label: `🔬${def.name}→${s.research.toLevel}级 ${fmtTime(s.research.remain)}`, ref: null });
-    }
-    const jw = this.$('builder-jobs');
-    jw.innerHTML = jobs.map((j, i) => `<div class="builder-job" data-i="${i}">${j.label}</div>`).join('');
-    jw.querySelectorAll('.builder-job').forEach((el, i) => {
-      el.onclick = () => { if (jobs[i].ref) Main.focusBuilding(jobs[i].ref); };
-    });
-    // 战斗按钮禁用
-    this.$('hud-bottom').style.display = Battle.active ? 'none' : 'flex';
-    this.$('builder-bar').style.display = Battle.active ? 'none' : 'flex';
-    this.$('hud-top').style.display = Battle.active ? 'none' : 'flex';
+    const s = Game.state, cg = Game.storageCap('gold'), ce = Game.storageCap('elixir'), T = (id, v) => { const e = this.$(id); if (e.textContent !== String(v)) e.textContent = v; }; T('gold-num', fmt(s.gold)); T('elixir-num', fmt(s.elixir)); T('gem-num', fmt(s.gems)); T('cap-gold', '上限 ' + fmt(cg)); T('cap-elixir', '上限 ' + fmt(ce)); this.$('gold-fill').style.width = Math.min(100, s.gold / cg * 100) + '%'; this.$('elixir-fill').style.width = Math.min(100, s.elixir / ce * 100) + '%';
+    T('trophy-num', s.trophies); const lv = Game.playerLevel(), a = Math.pow(lv - 1, 2) * 40, b = lv * lv * 40; T('level-num', lv); this.$('xp-fill').style.width = (s.xp - a) / (b - a) * 100 + '%'; T('builder-num', `${Game.builderFree()}/${Game.builderTotal()}`); T('town-level', Game.thLevel()); T('night-sub', `第 ${s.night} 夜`); T('exp-sub', s.exped ? `进行中 · 第 ${s.exped.layer + 2} 站` : '组建部队出航');
+    const jobs = []; for (const q of s.buildings) if (q.upgrading) jobs.push([q.type, BUILDINGS[q.type].name + ' ' + fmtTime(q.upgrading.remain), 1 - q.upgrading.remain / q.upgrading.total, q]); for (const o of s.obstacles) if (o.clearing) jobs.push(['hammer', '清理 ' + fmtTime(o.clearing.remain), 1 - o.clearing.remain / o.clearing.total]); if (s.research) jobs.push([s.research.type, '研究 ' + fmtTime(s.research.remain), 1 - s.research.remain / s.research.total]); if (s.trainQueue.length) jobs.push([s.trainQueue[0].type, `训练中 ×${s.trainQueue.length}`, 1 - s.trainQueue[0].remain / s.trainQueue[0].total]);
+    const jw = this.$('builder-jobs'); jw.innerHTML = jobs.slice(0, 5).map((j, i) => `<button class="job" data-i="${i}">${ic(j[0])}<span>${j[1]}</span><u style="width:${j[2] * 100}%"></u></button>`).join(''); jw.querySelectorAll('.job').forEach((e, i) => { e.onclick = () => jobs[i][3] && Main.focusBuilding(jobs[i][3]); });
+    const qs = Game.quests(), h = qs.map(({ q, cur, ok }) => `<button class="quest ${ok ? 'ok' : ''}" data-q="${q.id}"><b>${q.name}</b><span>${ok ? '点击领取 ' + costText(q.reward) : q.desc}</span><em>${cur}/${q.need}</em><u style="width:${cur / q.need * 100}%"></u></button>`).join(''), qw = this.$('quests'); if (this.qh !== h) { this.qh = h; qw.innerHTML = h; qw.querySelectorAll('.quest').forEach(e => { e.onclick = () => { const q = QUESTS.find(q => q.id === e.dataset.q); if (Game.claimQuest(q.id)) { this.toast(`${q.name} 完成，奖励已到账`); this.updateHUD(); } else { SFX.click(); this.questGo(q.id); } }; }); }
+    if (this.isOpen('panel-army')) this.refreshArmyQueue(); if (this.isOpen('panel-building') && Render.selectedBuilding?.upgrading) { const u = Render.selectedBuilding.upgrading, e = this.$('up-remain'); if (e) { e.textContent = fmtTime(u.remain); this.$('up-bar').style.width = (1 - u.remain / u.total) * 100 + '%'; } } else if (this.upWas && Render.selectedBuilding) this.showBuilding(Render.selectedBuilding); this.sync();
   },
+  questGo(id) { if (/night/.test(id)) this.showNight(); else if (id === 'relic' || id === 'boss') this.showExped(); else if (id === 'hero5') this.$('btn-hero').onclick(); else if (id === 'collect') { const b = Game.state.buildings.find(b => b.type === 'gold_mine'); b && Main.focusBuilding(b); } else if (id === 'th7') Main.focusBuilding(Game.state.buildings.find(b => b.type === 'town_hall')); else if (id === 'build' || id === 'kill') id === 'build' ? this.$('btn-shop').onclick() : this.showNight(); else this.openSearch(); },
 
-  // ---------- 建筑面板 ----------
+  // ---------- 建筑 ----------
   showBuilding(b) {
-    const def = BUILDINGS[b.type];
-    const panel = this.$('panel-building');
-    panel.classList.remove('hidden');
-    Render.selectedBuilding = b;
-    const lvText = b.level === 0 ? '(建造中)' : ` ${b.level} 级`;
-    this.$('pb-name').textContent = `${def.icon} ${def.name}${lvText}`;
-
-    const stats = [];
-    const ld = b.level > 0 ? def.levels[b.level - 1] : def.levels[0];
-    stats.push(`生命 <b>${ld.hp}</b>`);
-    if (def.defense) {
-      stats.push(`每秒伤害 <b>${ld.dps}</b>`);
-      stats.push(`射程 <b>${def.defense.minRange ? def.defense.minRange + '-' : ''}${def.defense.range}</b>`);
-      const tg = { ground: '对地', air: '对空', both: '对空对地' }[def.defense.targets];
-      stats.push(`目标 <b>${tg}</b>`);
-      if (def.defense.splash) stats.push(`范围伤害 <b>是</b>`);
-    }
-    if (ld.rate) stats.push(`产量 <b>${ld.rate}/分钟</b>`);
-    if (ld.cap) stats.push(`容量 <b>${fmt(ld.cap)}</b>${b.stored !== undefined ? ` (已存 <b>${fmt(b.stored)}</b>)` : ''}`);
-    if (ld.storage) stats.push(`存储 <b>${fmt(ld.storage)}</b>`);
-    if (ld.capacity) stats.push(`容量 <b>${ld.capacity}</b>`);
-    stats.push(`<span style="color:#8fa4bc">${def.desc}</span>`);
-    this.$('pb-stats').innerHTML = stats.map(x => `<span>${x}</span>`).join('');
-
-    const acts = this.$('pb-actions');
-    acts.innerHTML = '';
-    const addBtn = (label, cls, fn, disabled) => {
-      const btn = document.createElement('button');
-      btn.className = 'act-btn ' + cls;
-      btn.innerHTML = label;
-      btn.disabled = !!disabled;
-      btn.onclick = () => { SFX.click(); fn(); };
-      acts.appendChild(btn);
-      return btn;
-    };
-
-    if (b.upgrading) {
-      const remain = b.upgrading.remain;
-      addBtn(`💎${gemCostForTime(remain)} 立即完成`, 'gem', () => { Game.finishNow(b); this.showBuilding(b); });
-      addBtn('取消并返还50%', 'danger', () => {
-        this.confirm('取消升级只返还一半资源，确定吗？', () => { Game.cancelUpgrade(b); this.closeAll(); });
-      });
-    } else {
-      // 收集
-      if ((b.type === 'gold_mine' || b.type === 'elixir_pump') && b.stored >= 1) {
-        addBtn('收集', '', () => { Game.collect(b); this.showBuilding(b); });
-      }
-      // 升级
-      const info = Game.upgradeInfo(b);
-      if (info.can) {
-        addBtn(`升级 ${costText(info.cost)}${info.time ? ' · ' + fmtTime(info.time) : ''}`, 'blue',
-          () => { if (Game.startUpgrade(b)) this.showBuilding(b); },
-          !Game.canAfford(info.cost));
-      } else if (info.why) {
-        addBtn(info.why, 'blue', () => {}, true);
-      }
-      // 训练入口
-      if (b.type === 'barracks' || b.type === 'army_camp') addBtn('训练部队', '', () => { this.closeAll(); this.toggleArmy(); });
-      if (b.type === 'spell_factory') addBtn('酿造法术', '', () => { this.closeAll(); this.toggleArmy(); });
-      if (b.type === 'laboratory') addBtn('研究', '', () => { this.closeAll(); this.toggleArmy(); });
-      if (b.type === 'wall') {
-        addBtn('出售(返还30%)', 'danger', () => { Game.sellWall(b); this.closeAll(); });
-        // 批量升级同级城墙
-        const walls = Game.state.buildings.filter(w => w.type === 'wall' && w.level === b.level);
-        const winfo = Game.upgradeInfo(b);
-        if (winfo.can && walls.length > 1) {
-          addBtn(`升级全部同级墙 ×${walls.length}`, 'blue', () => {
-            let n = 0;
-            for (const w of walls) { if (Game.upgradeInfo(w).can && Game.canAfford(Game.upgradeInfo(w).cost)) { Game.startUpgrade(w); n++; } }
-            this.toast(`升级了 ${n} 段城墙`);
-            this.closeAll();
-          });
-        }
-      }
-    }
+    const def = BUILDINGS[b.type], ld = def.levels[Math.max(0, b.level - 1)]; for (const p of this.panels) if (p !== 'panel-building') this.hide(p); Render.selectedBuilding = b; this.show('panel-building'); this.$('pb-icon').innerHTML = ic(b.type); this.$('pb-name').innerHTML = `${def.name}<small>${b.level ? (def.levels.length > 1 ? b.level + ' 级' : '') : '建造中'}</small>`; this.$('pb-desc').textContent = def.desc + (VOLATILE[b.type] ? ' 被摧毁时会殉爆，波及周围建筑。' : '');
+    const info = Game.upgradeInfo(b), nx = info.can ? info.ld : null, st = [], add = (n, v, w) => st.push(`<div><small>${n}</small><b>${v}</b>${w !== undefined && w !== v ? `<em>→ ${w}</em>` : ''}</div>`); add('生命', fmt(ld.hp), nx && fmt(nx.hp)); if (def.defense) { add('每秒伤害', ld.dps, nx?.dps); add('射程', (def.defense.minRange ? def.defense.minRange + '–' : '') + def.defense.range); add('目标', { ground: '地面', air: '空中', both: '空中和地面' }[def.defense.targets]); } if (ld.rate) add('每分钟产量', ld.rate, nx?.rate); if (ld.cap) add('已存', `${fmt(b.stored)} / ${fmt(ld.cap)}`); if (ld.storage) add('存储', fmt(ld.storage), nx && fmt(nx.storage)); if (ld.capacity) add('容量', ld.capacity, nx?.capacity); this.$('pb-stats').innerHTML = st.join('');
+    const A = this.$('pb-actions'); A.innerHTML = ''; const btn = (h, c, fn, dis) => { const e = document.createElement('button'); e.className = 'btn ' + c; e.innerHTML = h; e.disabled = !!dis; e.onclick = () => { SFX.click(); fn(); }; A.appendChild(e); }; this.upWas = !!b.upgrading;
+    if (b.upgrading) { A.innerHTML = `<div class="prog"><u id="up-bar" style="width:${(1 - b.upgrading.remain / b.upgrading.total) * 100}%"></u><span id="up-remain">${fmtTime(b.upgrading.remain)}</span></div>`; btn(`${ic('gems')}${gemCostForTime(b.upgrading.remain)} 立即完成`, 'green', () => { Game.finishNow(b); }); btn('取消', '', () => this.confirm('取消会返还一半资源，确定吗？', () => { Game.cancelUpgrade(b); this.closeAll(); })); return this.sync(); }
+    if (RES_TYPES.includes(b.type) && b.stored >= 1) btn('收集', 'gold', () => { Game.collect(b); this.showBuilding(b); }); if (info.can) btn(`升级 ${costText(info.cost)}${info.time ? `<small>${fmtTime(info.time)}</small>` : ''}`, 'green', () => { if (Game.startUpgrade(b)) { this.showBuilding(b); } }, !Game.canAfford(info.cost)); else if (info.why) btn(info.why, '', () => {}, true);
+    if (b.type === 'barracks' || b.type === 'army_camp') btn('训练部队', 'blue', () => { this.armyTab = 'train'; this.toggleArmy(); }); if (b.type === 'spell_factory') btn('酿造法术', 'blue', () => { this.armyTab = 'spell'; this.toggleArmy(); }); if (b.type === 'laboratory') btn('研究', 'blue', () => { this.armyTab = 'lab'; this.toggleArmy(); }); if (b.type === 'hero_altar') btn('管理英雄', 'blue', () => this.toggle('panel-hero', () => this.renderHero()));
+    if (b.type === 'wall') { const ws = Game.state.buildings.filter(w => w.type === 'wall' && w.level === b.level); if (info.can && ws.length > 1) btn(`升级全部同级 ×${ws.length}`, 'blue', () => { let n = 0; for (const w of ws) if (Game.upgradeInfo(w).can && Game.canAfford(Game.upgradeInfo(w).cost)) { Game.startUpgrade(w); n++; } this.toast(`升级了 ${n} 段城墙`); this.closeAll(); }); btn('出售', '', () => { Game.sellWall(b); this.closeAll(); }); } this.sync();
   },
-
-  showObstacle(o) {
-    const def = OBSTACLES.find(d => d.key === o.key);
-    const panel = this.$('panel-building');
-    panel.classList.remove('hidden');
-    this.$('pb-name').textContent = `${def.icon} ${def.name}`;
-    this.$('pb-stats').innerHTML = `<span>清理障碍有机会获得宝石${o.key === 'gembox' ? '，宝石箱必出大量宝石！' : ''}</span>`;
-    const acts = this.$('pb-actions');
-    acts.innerHTML = '';
-    if (!o.clearing) {
-      const btn = document.createElement('button');
-      btn.className = 'act-btn';
-      btn.textContent = `清理 ${costText(def.cost)}`;
-      btn.onclick = () => { SFX.click(); Game.startClearObstacle(o); panel.classList.add('hidden'); };
-      acts.appendChild(btn);
-    } else {
-      acts.innerHTML = '<span style="color:#9fb4cc">清理中...</span>';
-    }
-  },
+  showObstacle(o) { const def = OBSTACLES.find(d => d.key === o.key); this.closeAll(); this.show('panel-building'); this.$('pb-icon').innerHTML = ic(o.key); this.$('pb-name').textContent = def.name; this.$('pb-desc').textContent = o.key === 'gembox' ? '里面装满了宝石。' : '清理障碍，有机会挖到宝石。'; this.$('pb-stats').innerHTML = ''; const A = this.$('pb-actions'); A.innerHTML = o.clearing ? '<span>清理中…</span>' : `<button class="btn green">清理 ${costText(def.cost)}</button>`; if (!o.clearing) A.firstChild.onclick = () => { Game.startClearObstacle(o); this.hide('panel-building'); this.sync(); }; this.sync(); },
 
   // ---------- 商店 ----------
-  toggleShop() {
-    const panel = this.$('panel-shop');
-    if (!panel.classList.contains('hidden')) { panel.classList.add('hidden'); return; }
-    this.closeAll();
-    panel.classList.remove('hidden');
-    this.renderShop();
-  },
+  toggleShop() { this.toggle('panel-shop', () => this.renderShop()); },
+  tabs(id, list, cur, fn) { const w = this.$(id); w.innerHTML = list.map(([k, n]) => `<button class="${k === cur ? 'on' : ''}" data-k="${k}">${n}</button>`).join(''); w.querySelectorAll('button').forEach(e => { e.onclick = () => { SFX.click(); fn(e.dataset.k); }; }); },
   renderShop() {
-    const tabs = this.$('shop-tabs');
-    tabs.innerHTML = SHOP_CATS.map(c =>
-      `<button class="shop-tab ${c.key === this.shopCat ? 'active' : ''}" data-cat="${c.key}">${c.name}</button>`).join('');
-    tabs.querySelectorAll('.shop-tab').forEach(el => {
-      el.onclick = () => { SFX.click(); this.shopCat = el.dataset.cat; this.renderShop(); };
-    });
-    const grid = this.$('shop-grid');
-    grid.innerHTML = '';
-    for (const type in BUILDINGS) {
-      const def = BUILDINGS[type];
-      if (def.cat !== this.shopCat) continue;
-      if (type === 'town_hall') continue;
-      const count = Game.countType(type);
-      const max = Game.maxCount(type);
-      const chk = Game.canBuild(type);
-      const cost = type === 'builder_hut' ? { gems: BUILDER_HUT_GEM_COST[count] } : def.levels[0].cost;
-      const item = document.createElement('div');
-      item.className = 'shop-item' + (chk.ok ? '' : ' locked');
-      item.innerHTML = `
-        <div class="si-count">${count}/${max}</div>
-        <div class="si-icon">${this.assetIcon(type)}</div>
-        <div class="si-name">${def.name}</div>
-        <div class="si-info">${def.desc}</div>
-        <div class="si-cost">${costText(cost)}</div>`;
-      item.onclick = () => {
-        SFX.click();
-        if (!chk.ok) { this.toast(chk.why); SFX.error(); return; }
-        this.$('panel-shop').classList.add('hidden');
-        Main.enterPlacement(type);
-      };
-      grid.appendChild(item);
-    }
+    this.tabs('shop-tabs', SHOP_CATS.map(c => [c.key, c.name]), this.shopCat, k => { this.shopCat = k; this.renderShop(); }); const g = this.$('shop-grid'); g.innerHTML = ''; for (const type in BUILDINGS) { const def = BUILDINGS[type]; if (def.cat !== this.shopCat || type === 'town_hall') continue; const n = Game.countType(type), max = Game.maxCount(type), chk = Game.canBuild(type), full = n >= max, cost = type === 'builder_hut' ? { gems: BUILDER_HUT_GEM_COST[n] } : def.levels[0].cost, e = document.createElement('button'); e.className = 'item' + (chk.ok ? '' : ' off'); e.innerHTML = `<em>${n}/${max}</em>${ic(type)}<b>${def.name}</b><p>${def.desc}</p><span class="cost">${full ? '已达上限' : costText(cost)}</span>`; e.onclick = () => { if (!chk.ok) { this.toast(chk.why); SFX.error(); return; } SFX.click(); this.closeAll(); Main.enterPlacement(type); }; g.appendChild(e); }
   },
 
-  // ---------- 部队面板 ----------
-  toggleArmy() {
-    const panel = this.$('panel-army');
-    if (!panel.classList.contains('hidden')) { panel.classList.add('hidden'); return; }
-    this.closeAll();
-    panel.classList.remove('hidden');
-    this.renderArmy();
-  },
+  // ---------- 部队 ----------
+  toggleArmy() { this.toggle('panel-army', () => this.renderArmy()); },
+  refreshArmyQueue() { const s = Game.state, k = JSON.stringify([s.army, s.spells, s.trainQueue.length, s.brewQueue.length, s.research?.type]); if (k !== this.armyK) { this.renderArmy(); return; } const q = s.trainQueue[0], e = this.$('tq-bar'); if (q && e) e.style.width = (1 - q.remain / q.total) * 100 + '%'; const r = s.research, x = this.$('rs-bar'); if (r && x) { x.style.width = (1 - r.remain / r.total) * 100 + '%'; this.$('rs-t').textContent = fmtTime(r.remain); } const bq = s.brewQueue[0], y = this.$('bq-bar'); if (bq && y) y.style.width = (1 - bq.remain / bq.total) * 100 + '%'; },
   renderArmy() {
-    const s = Game.state;
-    const wrap = this.$('army-content');
-    const housing = Game.armyHousing(), cap = Game.campCapacity();
-    const barLv = Game.maxBarracksLevel();
-    let html = `<div class="camp-meter">军营容量: <b>${housing} / ${cap}</b>${s.trainQueue.length ? ` · 训练队列 ${s.trainQueue.length}` : ''}</div>`;
-
-    // 当前部队
-    const troopsOwned = TROOP_ORDER.filter(t => s.army[t]);
-    if (troopsOwned.length) {
-      html += `<div class="army-section-title">现有部队 (点击可解散)</div><div class="troop-row">`;
-      for (const t of troopsOwned) {
-        const def = TROOPS[t];
-        html += `<div class="troop-card" data-act="dismiss" data-type="${t}">
-          <div class="tc-count">×${s.army[t]}</div>
-          <div class="tc-icon">${this.assetIcon(t)}</div>
-          <div class="tc-name">${def.name} ${Game.troopLevel(t)}级</div>
-          <div class="tc-info">占${def.housing}人口</div></div>`;
-      }
-      html += `</div>`;
+    const s = Game.state, W = this.$('army-content'), top = W.scrollTop; this.armyK = JSON.stringify([s.army, s.spells, s.trainQueue.length, s.brewQueue.length, s.research?.type]); const fac = Game.factoryLevel(), lab = Game.labLevel(), bar = Game.maxBarracksLevel(); this.tabs('army-tabs', [['train', '训练'], ['spell', '法术'], ['lab', '研究']], this.armyTab, k => { this.armyTab = k; this.renderArmy(); }); const hs = Game.armyHousing(), cap = Game.campCapacity(); let h = '';
+    if (this.armyTab === 'train') {
+      h += `<div class="meter"><u style="width:${hs / Math.max(1, cap) * 100}%"></u><span>部队人口 ${hs} / ${cap}</span></div><div class="row wrap">${TROOP_ORDER.filter(t => s.army[t]).map(t => `<button class="mini-u" data-a="dismiss" data-t="${t}" title="点击解散一个">${ic(t)}<b>${s.army[t]}</b></button>`).join('') || '<p class="mute">还没有部队，从下面选择兵种开始训练。</p>'}</div>`; if (s.trainQueue.length) { const g = []; s.trainQueue.forEach((q, i) => { const l = g[g.length - 1]; l && l.t === q.type ? (l.n++, l.i = i) : g.push({ t: q.type, n: 1, i }); }); h += `<div class="queue"><div class="bar"><u id="tq-bar" style="width:${(1 - s.trainQueue[0].remain / s.trainQueue[0].total) * 100}%"></u></div>${g.map(q => `<button class="mini-u q" data-a="cancel" data-i="${q.i}" title="点击取消一个">${ic(q.t)}<b>${q.n}</b></button>`).join('')}</div>`; }
+      h += `<div class="grid u">${TROOP_ORDER.map(t => { const d = TROOPS[t], lock = bar < d.unlockBarracks, lv = Game.troopLevel(t), m = troopLevelMult(lv); return `<button class="item ${lock ? 'off' : ''}" data-a="train" data-t="${t}"><em>${lv} 级</em>${ic(t)}<b>${d.name}</b><p>${d.desc}</p><div class="kv"><span>生命 ${R(d.hp * m)}</span><span>${d.heal ? '治疗 ' + R(d.heal * m) : '伤害 ' + R(d.dps * m)}</span><span>人口 ${d.housing}</span></div><span class="cost">${lock ? `需要 ${d.unlockBarracks} 级兵营` : ic('elixir') + fmt(d.cost)}</span></button>`; }).join('')}</div>`;
+    } else if (this.armyTab === 'spell') {
+      if (!fac) h = '<p class="mute">建造法术工厂后，就能在这里酿造法术。</p>'; else { h += `<div class="meter p"><u style="width:${Game.spellCount() / Game.spellCapacity() * 100}%"></u><span>法术容量 ${Game.spellCount()} / ${Game.spellCapacity()}</span></div><div class="row wrap">${SPELL_ORDER.filter(t => s.spells[t]).map(t => `<span class="mini-u">${ic(t)}<b>${s.spells[t]}</b></span>`).join('')}</div>`; if (s.brewQueue.length) h += `<div class="queue"><div class="bar"><u id="bq-bar"></u></div>${s.brewQueue.map(q => `<span class="mini-u q">${ic(q.type)}</span>`).join('')}</div>`; h += `<div class="grid u">${SPELL_ORDER.map(t => { const d = SPELLS[t], lock = fac < d.unlockFactory; return `<button class="item ${lock ? 'off' : ''}" data-a="brew" data-t="${t}"><em>${Game.troopLevel(t)} 级</em>${ic(t)}<b>${d.name}</b><p>${d.desc}</p><span class="cost">${lock ? `需要 ${d.unlockFactory} 级工厂` : ic('elixir') + fmt(d.cost)}</span></button>`; }).join('')}</div>`; }
+    } else {
+      if (!lab) h = '<p class="mute">建造实验室后，就能在这里强化部队。</p>'; else { if (s.research) h += `<div class="meter"><u id="rs-bar" style="width:${(1 - s.research.remain / s.research.total) * 100}%"></u><span>${(TROOPS[s.research.type] || SPELLS[s.research.type]).name} → ${s.research.toLevel} 级 · <i id="rs-t">${fmtTime(s.research.remain)}</i></span></div>`; h += `<div class="grid u">${[...TROOP_ORDER.filter(t => bar >= TROOPS[t].unlockBarracks), ...SPELL_ORDER.filter(t => fac >= SPELLS[t].unlockFactory)].map(t => { const d = TROOPS[t] || SPELLS[t], c = Game.troopLevel(t); if (c >= d.maxLevel) return `<div class="item off"><em>${c} 级</em>${ic(t)}<b>${d.name}</b><span class="cost">已满级</span></div>`; const rc = researchCost(t, c + 1), need = researchLabNeed(c + 1); return `<button class="item ${lab < need || s.research ? 'off' : ''}" data-a="research" data-t="${t}"><em>${c} → ${c + 1} 级</em>${ic(t)}<b>${d.name}</b><p>生命与伤害 +18%</p><span class="cost">${lab < need ? `需要 ${need} 级实验室` : ic('elixir') + fmt(rc.elixir) + `<small>${fmtTime(rc.time)}</small>`}</span></button>`; }).join('')}</div>`; }
     }
-    if (Object.keys(s.spells).length) {
-      html += `<div class="army-section-title">已备法术</div><div class="troop-row">`;
-      for (const t in s.spells) {
-        const def = SPELLS[t];
-        html += `<div class="troop-card"><div class="tc-count">×${s.spells[t]}</div>
-          <div class="tc-icon">${this.assetIcon(t)}</div><div class="tc-name">${def.name}</div></div>`;
-      }
-      html += `</div>`;
-    }
-
-    // 训练队列
-    if (s.trainQueue.length) {
-      const q0 = s.trainQueue[0];
-      html += `<div class="army-section-title">训练中</div>
-        <div class="progress-outer"><div class="progress-inner" style="width:${(1 - q0.remain / q0.total) * 100}%"></div></div>
-        <div class="queue-row">${s.trainQueue.map((q, i) =>
-          `<div class="queue-item" data-act="cancel-train" data-i="${i}">${TROOPS[q.type].icon}${TROOPS[q.type].name}${i === 0 ? ' ' + fmtTime(q.remain) : ''} ✕</div>`).join('')}</div>`;
-    }
-
-    // 训练
-    html += `<div class="army-section-title">训练部队 (兵营 ${barLv} 级)</div><div class="troop-row">`;
-    for (const t of TROOP_ORDER) {
-      const def = TROOPS[t];
-      const locked = barLv < def.unlockBarracks;
-      html += `<div class="troop-card ${locked ? 'locked' : ''}" data-act="train" data-type="${t}" title="${def.desc}">
-        <div class="tc-icon">${this.assetIcon(t)}</div>
-        <div class="tc-name">${def.name} ${Game.troopLevel(t)}级</div>
-        <div class="tc-info">${locked ? `需${def.unlockBarracks}级兵营` : `💧${fmt(def.cost)} · 占${def.housing}`}</div></div>`;
-    }
-    html += `</div>`;
-
-    // 法术
-    const facLv = Game.factoryLevel();
-    if (facLv > 0) {
-      html += `<div class="army-section-title">酿造法术 (容量 ${Game.spellCount()}/${Game.spellCapacity()})</div>`;
-      if (s.brewQueue.length) {
-        const q0 = s.brewQueue[0];
-        html += `<div class="progress-outer"><div class="progress-inner" style="width:${(1 - q0.remain / q0.total) * 100}%"></div></div>
-          <div class="queue-row">${s.brewQueue.map(q => `<div class="queue-item">${SPELLS[q.type].icon}${SPELLS[q.type].name}</div>`).join('')}</div>`;
-      }
-      html += `<div class="troop-row">`;
-      for (const t of SPELL_ORDER) {
-        const def = SPELLS[t];
-        const locked = facLv < def.unlockFactory;
-        html += `<div class="troop-card ${locked ? 'locked' : ''}" data-act="brew" data-type="${t}" title="${def.desc}">
-          <div class="tc-icon">${this.assetIcon(t)}</div>
-          <div class="tc-name">${def.name} ${Game.troopLevel(t)}级</div>
-          <div class="tc-info">${locked ? `需${def.unlockFactory}级工厂` : `💧${fmt(def.cost)}`}</div></div>`;
-      }
-      html += `</div>`;
-    }
-
-    // 研究
-    const labLv = Game.labLevel();
-    if (labLv > 0) {
-      html += `<div class="army-section-title">实验室研究 (${labLv} 级)</div>`;
-      if (s.research) {
-        const def = TROOPS[s.research.type] || SPELLS[s.research.type];
-        html += `<div class="camp-meter">研究中: ${def.icon}${def.name} → ${s.research.toLevel} 级 · 剩余 ${fmtTime(s.research.remain)}</div>
-          <div class="progress-outer"><div class="progress-inner" style="width:${(1 - s.research.remain / s.research.total) * 100}%"></div></div>`;
-      } else {
-        html += `<div class="troop-row">`;
-        const researchables = [...TROOP_ORDER.filter(t => barLv >= TROOPS[t].unlockBarracks), ...SPELL_ORDER.filter(t => facLv >= SPELLS[t].unlockFactory)];
-        for (const t of researchables) {
-          const def = TROOPS[t] || SPELLS[t];
-          const cur = Game.troopLevel(t);
-          if (cur >= def.maxLevel) continue;
-          const rc = researchCost(t, cur + 1);
-          const need = researchLabNeed(cur + 1);
-          const locked = labLv < need;
-          html += `<div class="troop-card ${locked ? 'locked' : ''}" data-act="research" data-type="${t}">
-            <div class="tc-icon">${this.assetIcon(t)}</div>
-            <div class="tc-name">${def.name} ${cur}→${cur + 1}级</div>
-            <div class="tc-info">${locked ? `需${need}级实验室` : `💧${fmt(rc.elixir)} · ${fmtTime(rc.time)}`}</div></div>`;
-        }
-        html += `</div>`;
-      }
-    }
-
-    wrap.innerHTML = html;
-    wrap.querySelectorAll('[data-act]').forEach(el => {
-      const act = el.dataset.act, type = el.dataset.type;
-      el.onclick = () => {
-        SFX.click();
-        if (act === 'train') { if (Game.train(type)) this.renderArmy(); }
-        else if (act === 'brew') { if (Game.brew(type)) this.renderArmy(); }
-        else if (act === 'research') { if (Game.research(type)) this.renderArmy(); }
-        else if (act === 'cancel-train') { Game.cancelTrain(+el.dataset.i); this.renderArmy(); }
-        else if (act === 'dismiss') {
-          this.confirm(`解散一个${TROOPS[type].name}？(不返还圣水)`, () => { Game.removeTroop(type); this.renderArmy(); });
-        }
-      };
-    });
+    W.innerHTML = h; W.scrollTop = top; W.querySelectorAll('[data-a]').forEach(e => { const a = e.dataset.a, t = e.dataset.t; e.onclick = ev => { SFX.click(); if (a === 'train') { for (let i = 0; i < (ev.shiftKey ? 5 : 1); i++) if (!Game.train(t)) break; } else if (a === 'brew') Game.brew(t); else if (a === 'research') Game.research(t); else if (a === 'cancel') Game.cancelTrain(+e.dataset.i); else if (a === 'dismiss') return this.confirm(`解散一个${TROOPS[t].name}？圣水不会返还。`, () => { Game.removeTroop(t); this.renderArmy(); }); this.renderArmy(); this.updateHUD(); }; });
   },
 
-  // ---------- 进攻搜索 ----------
-  openSearch() {
-    if (Game.armyHousing() === 0 || Object.keys(Game.state.army).length === 0) {
-      this.toast('先训练部队再进攻！');
-      SFX.error();
-      this.toggleArmy();
-      return;
-    }
-    this.closeAll();
-    this.$('panel-search').classList.remove('hidden');
-    this.rollEnemy(true);
+  // ---------- 英雄 ----------
+  renderHero() {
+    const s = Game.state, ready = Game.heroReady(), capL = heroCap(Game.thLevel()); this.$('hero-content').innerHTML = (ready ? '' : '<p class="mute">在“建造 → 军事”里建一座英雄祭坛，英雄就会响应召唤。</p>') + `<div class="heroes">${HERO_ORDER.map(k => { const d = HEROES[k], lv = Game.heroLevel(k), m = heroMult(lv), on = s.hero === k; return `<section class="hcard ${on ? 'on' : ''} ${k}"><div class="hp">${ic(k)}<b>${lv}</b></div><div class="ht"><h3>${d.name}<small>${d.title}</small></h3><p>${d.desc}</p><div class="kv"><span>生命 ${fmt(d.hp * m)}</span><span>每秒伤害 ${R(d.dps * m)}</span><span>${d.range > 2 ? '远程 ' + d.range + ' 格' : '近战'}</span></div></div><ol>${d.skills.map((q, i) => `<li><i class="sk sk-${q.key}"></i><div><b>${q.name}</b><span>${q.desc}</span></div><em>${q.cd}秒</em></li>`).join('')}</ol><div class="acts"><button class="btn ${on ? '' : 'blue'}" data-h="${k}" data-a="use" ${on ? 'disabled' : ''}>${on ? '出战中' : '设为出战'}</button><button class="btn green" data-h="${k}" data-a="up" ${lv >= capL || !ready ? 'disabled' : ''}>${lv >= HERO_MAX ? '已满级' : lv >= capL ? '需升级大本营' : '升级 ' + costText(heroCost(lv))}</button></div></section>`; }).join('')}</div>`;
+    this.$('hero-content').querySelectorAll('[data-h]').forEach(e => { e.onclick = () => { if (e.dataset.a === 'use') { s.hero = e.dataset.h; SFX.hero(); Game.save(); } else Game.upgradeHero(e.dataset.h); this.renderHero(); this.updateHUD(); }; });
   },
-  searchCost() { return Math.round(30 * Math.pow(Game.thLevel(), 1.4)); },
-  rollEnemy(first) {
-    if (!first) {
-      const cost = this.searchCost();
-      if (Game.state.gold < cost) { this.toast('金币不足，无法继续搜索'); SFX.error(); return; }
-      Game.state.gold -= cost;
-    }
-    this.currentEnemy = EnemyGen.generate(Game.thLevel(), Game.state.trophies);
-    this.renderSearch();
-  },
-  renderSearch() {
-    const e = this.currentEnemy;
-    const wrap = this.$('search-content');
-    const defCount = e.buildings.filter(b => BUILDINGS[b.type].defense).length;
-    const wallCount = e.buildings.filter(b => b.type === 'wall').length;
-    wrap.innerHTML = `
-      <div class="search-info">
-        <div style="font-size:19px;font-weight:bold">⚔️ ${e.name}</div>
-        <div>大本营 <b>${e.th}</b> 级 · 防御建筑 <b>${defCount}</b> 座 · 城墙 <b>${wallCount}</b> 段</div>
-        <div class="search-loot">
-          <span style="color:#ffe27a">🪙 ${fmt(e.loot.gold)}</span>
-          <span style="color:#f0a9f0">💧 ${fmt(e.loot.elixir)}</span>
-          <span style="color:#9fd4ff">🏆 +${e.trophies}</span>
-        </div>
-        <div style="color:#9fb4cc;font-size:13px">我方部队人口: ${Game.armyHousing()} / ${Game.campCapacity()}</div>
-      </div>
-      <div class="center-row">
-        <button class="act-btn danger" id="btn-fight">开战！</button>
-        <button class="act-btn blue" id="btn-next">下一个 (🪙${fmt(this.searchCost())})</button>
-      </div>`;
-    this.$('btn-fight').onclick = () => { SFX.click(); this.startBattle(); };
-    this.$('btn-next').onclick = () => { SFX.click(); this.rollEnemy(false); };
-  },
-  startBattle() {
-    this.closeAll();
-    Battle.start(this.currentEnemy);
-    this.$('battle-hud').classList.remove('hidden');
-    this.renderDeployBar();
-    this.updateHUD();
-    Main.focusCenter();
-  },
+
+  // ---------- 进攻：侦察 ----------
+  searchCost() { return R(30 * Math.pow(Game.thLevel(), 1.4)); },
+  openSearch() { if (!Object.keys(Game.state.army).length) { this.toast('先训练部队再进攻'); SFX.error(); this.armyTab = 'train'; if (!this.isOpen('panel-army')) this.toggleArmy(); return; } this.closeAll(); this.rollEnemy(true); },
+  rollEnemy(first) { if (!first) { const c = this.searchCost(); if (Game.state.gold < c) { this.toast('金币不足'); SFX.error(); return; } Game.state.gold -= c; } this.currentEnemy = EnemyGen.generate(Game.thLevel(), Game.state.trophies); this.renderSearch(); },
+  scoutCard(e, extra = '') { const n = t => e.buildings.filter(b => b.type === t).length, D = ['cannon', 'archer_tower', 'mortar', 'wizard_tower', 'air_defense', 'frost_tower'].filter(n); return `<h3>${e.name}<small>大本营 ${e.th} 级 · ${BIOMES[e.biome].name}</small></h3><div class="loot"><span>${ic('gold')}${fmt(e.loot.gold)}</span><span>${ic('elixir')}${fmt(e.loot.elixir)}</span>${extra}</div><div class="row wrap">${D.map(t => `<span class="mini-u" title="${BUILDINGS[t].name}">${ic(t)}<b>${n(t)}</b></span>`).join('')}</div>`; },
+  renderSearch() { const e = this.currentEnemy; Render.previewEnemy = e; Render.center(); this.show('scout'); this.$('scout-info').innerHTML = this.scoutCard(e, `<span>${ic('trophy')}+${e.trophies}</span>`); this.$('scout-acts').innerHTML = `<button class="btn" id="btn-back">返回</button><button class="btn blue" id="btn-next">下一座 ${ic('gold')}${fmt(this.searchCost())}</button><button class="btn red big" id="btn-fight">登岛进攻</button>`; this.$('btn-back').onclick = () => { SFX.click(); this.closeAll(); }; this.$('btn-next').onclick = () => { SFX.click(); this.rollEnemy(false); this.updateHUD(); }; this.$('btn-fight').onclick = () => { SFX.click(); this.startBattle(); }; this.sync(); },
+  startBattle() { const e = this.currentEnemy; this.closeAll(); Battle.start(e); this.enterBattle(); },
+  enterBattle() { World.setMood(Battle.mode === 'night' ? 'blood' : Battle.enemy.boss ? 'night' : Battle.enemy.biome === 'ember' || Battle.enemy.biome === 'autumn' ? 'dusk' : 'day'); this.show('battle-hud'); this.$('btn-speed').textContent = '1×'; document.body.classList.toggle('night', Battle.mode === 'night'); this.renderDeployBar(); this.renderSkills(); this.updateHUD(); Render.center(); this.autoSelect(); SFX.music(Battle.mode === 'night' ? 'night' : 'battle'); this.sync(); },
+  autoSelect() { if (Battle.mode === 'night') { Battle.selected = Battle.hero ? { kind: 'hero' } : null; } else { const t = TROOP_ORDER.find(t => Battle.army[t] > 0); Battle.selected = t ? { kind: 'troop', type: t } : Battle.heroKey ? { kind: 'hero' } : null; } this.renderDeployBar(); },
 
   // ---------- 战斗 HUD ----------
   renderDeployBar() {
-    const bar = this.$('deploy-bar');
-    let html = '';
-    for (const t of TROOP_ORDER) {
-      const n = Battle.army[t] || 0;
-      if (n <= 0 && !(Battle.usedTroops && Battle.usedTroops[t])) continue;
-      const def = TROOPS[t];
-      const sel = Battle.selected && Battle.selected.kind === 'troop' && Battle.selected.type === t;
-      html += `<div class="deploy-card ${sel ? 'selected' : ''} ${n <= 0 ? 'empty' : ''}" data-kind="troop" data-type="${t}">
-        <div class="dc-count">×${n}</div><div class="dc-icon">${this.assetIcon(t)}</div><div class="dc-name">${def.name}</div></div>`;
-    }
-    for (const t of SPELL_ORDER) {
-      const n = Battle.spells[t] || 0;
-      if (n <= 0 && !(Battle.usedSpells && Battle.usedSpells[t])) continue;
-      const def = SPELLS[t];
-      const sel = Battle.selected && Battle.selected.kind === 'spell' && Battle.selected.type === t;
-      html += `<div class="deploy-card spell ${sel ? 'selected' : ''} ${n <= 0 ? 'empty' : ''}" data-kind="spell" data-type="${t}">
-        <div class="dc-count">×${n}</div><div class="dc-icon">${this.assetIcon(t)}</div><div class="dc-name">${def.name}</div></div>`;
-    }
-    bar.innerHTML = html;
-    bar.querySelectorAll('.deploy-card').forEach(el => {
-      el.onclick = () => {
-        SFX.click();
-        const kind = el.dataset.kind, type = el.dataset.type;
-        const pool = kind === 'troop' ? Battle.army : Battle.spells;
-        if ((pool[type] || 0) <= 0) return;
-        if (Battle.selected && Battle.selected.type === type) Battle.selected = null;
-        else Battle.selected = { kind, type };
-        this.renderDeployBar();
-      };
-    });
+    const bar = this.$('deploy-bar'), S0 = Battle.selected, c = (kind, t, n, name, x = '') => `<button class="dep ${kind} ${S0 && S0.kind === kind && (kind === 'hero' || S0.type === t) ? 'on' : ''} ${n === 0 ? 'off' : ''}" data-k="${kind}" data-t="${t}">${ic(t)}<b>${name}</b>${n === null ? '' : `<em>${n}</em>`}${x}</button>`; let h = ''; if (Battle.heroKey) { const k = Battle.heroKey; h += c('hero', k, null, HEROES[k].name, `<u id="hero-hp" style="width:${Battle.hero ? Battle.hero.hp / Battle.hero.maxHp * 100 : 100}%"></u>`); }
+    for (const t of TROOP_ORDER) if (Battle.army[t] > 0 || Battle.usedTroops[t]) h += c('troop', t, Battle.army[t] || 0, TROOPS[t].name); for (const t of SPELL_ORDER) if (Battle.spells[t] > 0 || Battle.usedSpells[t]) h += c('spell', t, Battle.spells[t] || 0, SPELLS[t].name); bar.innerHTML = h; bar.querySelectorAll('.dep').forEach(e => { e.onclick = () => { SFX.click(); this.selectDeploy(e.dataset.k, e.dataset.t); }; });
   },
+  selectDeploy(k, t) { if (k === 'troop' && !(Battle.army[t] > 0) || k === 'spell' && !(Battle.spells[t] > 0)) return; if (k === 'hero' && Battle.hero?.dead) { this.toast('英雄已经倒下'); return; } Battle.selected = Battle.selected?.kind === k && Battle.selected.type === t && k !== 'hero' ? null : k === 'hero' ? { kind: 'hero' } : { kind: k, type: t }; this.renderDeployBar(); },
+  pickOrder(k) { if (Battle.ended) return; const need = k === 'rally' ? 15 : 50; if (Battle.zeal < need) { this.toast(`战意不足，需要 ${need}。摧毁建筑、击败敌人可以积攒战意`); SFX.error(); return; } if (k === 'rally' && Battle.side === 'def') { this.toast('守夜时无需集火'); return; } Battle.selected = { kind: k }; this.renderDeployBar(); this.toast(k === 'rally' ? '点选一座建筑，全军集火' : '点选一处空地，空投援军'); },
+  renderSkills() { const h = Battle.heroKey && HEROES[Battle.heroKey]; this.$('skills').innerHTML = h ? h.skills.map((s, i) => `<button class="skill" data-i="${i}" title="${s.name}：${s.desc}"><i class="sk sk-${s.key}"></i><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="18"/></svg><b></b><kbd>${i + 1}</kbd></button>`).join('') : ''; this.$('skills').querySelectorAll('.skill').forEach(e => { e.onclick = () => Main.skill(+e.dataset.i); }); },
   updateBattleHUD() {
-    const m = Math.floor(Battle.time / 60), s = Math.floor(Battle.time % 60);
-    this.$('battle-timer').textContent = `${m}:${String(s).padStart(2, '0')}`;
-    this.$('battle-percent').textContent = Battle.percent + '%';
-    this.$('battle-stars').textContent = '★'.repeat(Battle.stars) + '☆'.repeat(3 - Battle.stars);
-    this.$('battle-loot-gold').textContent = fmt(Battle.lootGold);
-    this.$('battle-loot-elixir').textContent = fmt(Battle.lootElixir);
+    const N = Battle.mode === 'night', T = (id, v) => { const e = this.$(id); if (e.textContent !== v) e.textContent = v; }; if (N) { T('battle-timer', Night.phase === 'prep' ? `${Math.ceil(Night.t)} 秒后来袭` : `第 ${Math.min(Night.wave + 1, Night.waves.length)}/${Night.waves.length} 波`); const left = Night.spawnQ.length + Battle.units.filter(u => !u.dead && u.side === 'atk').length; T('battle-percent', Night.phase === 'fight' ? `剩余 ${left}` : `大本营 ${R(Night.th.hp / Night.th.maxHp * 100)}%`); }
+    else { T('battle-timer', `${Math.floor(Battle.time / 60)}:${String(Math.floor(Battle.time % 60)).padStart(2, '0')}`); T('battle-percent', Battle.percent + '%'); T('battle-loot-gold', fmt(Battle.lootGold)); T('battle-loot-elixir', fmt(Battle.lootElixir)); [...this.$('battle-stars').children].forEach((e, i) => e.classList.toggle('on', i < Battle.stars)); }
+    this.$('battle-timer').classList.toggle('hot', !N && Battle.time < 30); T('zeal-num', String(Math.floor(Battle.zeal))); this.$('zeal-fill').style.width = Battle.zeal + '%'; this.$('ord-rally').classList.toggle('rdy', Battle.zeal >= 15); this.$('ord-drop').classList.toggle('rdy', Battle.zeal >= 50); this.$('ord-rally').classList.toggle('on', Battle.selected?.kind === 'rally'); this.$('ord-drop').classList.toggle('on', Battle.selected?.kind === 'drop');
+    const h = Battle.hero; [...this.$('skills').children].forEach((e, i) => { const cd = h ? Math.max(0, h.cd[i]) : 0, max = Battle.heroKey ? HEROES[Battle.heroKey].skills[i].cd * Battle.mods.heroCd : 1; e.classList.toggle('off', !h || h.dead); e.classList.toggle('cd', cd > 0); e.querySelector('circle').style.strokeDashoffset = 113 * (cd / max); const b = e.querySelector('b'), t = cd > 0 ? String(Math.ceil(cd)) : ''; if (b.textContent !== t) b.textContent = t; }); const hb = this.$('hero-hp'); if (hb && h) { hb.style.width = h.hp / h.maxHp * 100 + '%'; hb.parentElement.classList.toggle('off', h.dead); }
+    let hint = ''; if (!Battle.ended) { if (Battle.selected?.kind === 'hero' && Battle.hero && !Battle.hero.dead) hint = '点击地面指挥英雄移动，点击敌人或建筑集中攻击'; else if (!Battle.started && !N) hint = '在红线外点击地面部署，按住可以连续下兵'; } T('battle-hint', hint);
   },
+  starPop(n) { const e = this.$('star-pop'); e.innerHTML = Array(n).fill(ic('star')).join(''); e.classList.remove('go'); void e.offsetWidth; e.classList.add('go'); }, skillPop(n) { const e = this.$('wave-banner'); e.className = 'skp'; e.innerHTML = `<b>${n}</b>`; void e.offsetWidth; e.classList.add('go'); }, waveBanner(a, b, boss) { const e = this.$('wave-banner'); e.className = boss ? 'boss' : ''; e.innerHTML = `<b>${a}</b><span>${b}</span>`; void e.offsetWidth; e.classList.add('go'); },
+  showPerks(list) { const w = this.$('panel-perk'); w.classList.remove('hidden'); w.innerHTML = `<div class="pick"><h2>击退第 ${Night.wave} 波</h2><p>选一项战术，今晚持续有效</p><div class="cards">${list.map(k => `<button class="pc" data-k="${k}">${ic(PERKS[k].icon)}<b>${PERKS[k].name}</b><p>${PERKS[k].desc}</p>${PERKS[k].max > 1 ? `<em>${'●'.repeat(Night.perks[k] || 0)}${'○'.repeat(PERKS[k].max - (Night.perks[k] || 0))}</em>` : ''}</button>`).join('')}</div></div>`; w.querySelectorAll('.pc').forEach(e => { e.onclick = () => { w.classList.add('hidden'); Night.take(e.dataset.k); }; }); },
+
+  // ---------- 血月守夜 ----------
+  showNight() { this.closeAll(); this.show('panel-night'); const n = Game.state.night, p = Night.plan(n), D = Game.state.buildings.filter(b => b.level && BUILDINGS[b.type].defense).length, kinds = [...new Set(p.flatMap(w => w.units))]; this.$('night-content').innerHTML = `<div class="nm">${ic('moon')}<div><h3>第 ${n} 夜</h3><p>敌军会从浮岛边缘涌来，攻打你亲手布置的村庄。守住大本营 ${p.length} 波，被毁的建筑天亮后会自动修复。</p></div></div><h4>来犯之敌</h4><div class="row wrap">${kinds.map(k => `<span class="mini-u" title="${HOSTILES[k].name}">${ic(k)}</span>`).join('')}</div><div class="kv big"><span>你的防御 <b>${D}</b> 座</span><span>英雄 <b>${Game.heroReady() ? HEROES[Game.state.hero].name : '无'}</b></span></div><p class="mute">小提示：圣水建筑被摧毁会殉爆，别把它们和防御塔挤在一起。你的部队也能部署下来协防，活着的天亮后归队。</p><div class="acts c"><button class="btn red big" id="btn-night-go">迎战血月</button></div>`; this.$('btn-night-go').onclick = () => { SFX.click(); this.closeAll(); Night.begin(); this.enterBattle(); }; this.sync(); },
+
+  // ---------- 天空远征 ----------
+  showExped() {
+    this.closeAll(); this.show('panel-exped'); const r = Expedition.r, W = this.$('exped-content'); this.sync(); this.updateHUD();
+    if (!r) { W.innerHTML = `<div class="nm">${ic('airship')}<div><h3>驾船穿越八座浮岛</h3><p>选一支远征军，它不占用村里的部队。每一站都会带来补给或遗物，获胜后能救回一半伤员，其余的人不会再回来。打下最后的云端王座，赢得 150 宝石。</p></div></div><div class="cards">${SQUADS.map(q => { const a = q.army(Expedition.housing()); return `<button class="pc" data-k="${q.key}">${ic(q.icon)}<b>${q.name}</b><p>${q.desc}</p><div class="row wrap c">${Object.entries(a).filter(e => e[1]).map(([t, n]) => `<span class="mini-u s">${ic(t)}<b>${n}</b></span>`).join('')}${Object.entries(q.spells).map(([t, n]) => `<span class="mini-u s">${ic(t)}<b>${n}</b></span>`).join('')}</div></button>`; }).join('')}</div>`; W.querySelectorAll('.pc').forEach(e => { e.onclick = () => { SFX.horn(); Expedition.start(e.dataset.k); }; }); return; }
+    const LW = 100 / r.layers.length, pos = (l, i) => [LW * (l + 0.5), 50 + (i - (r.layers[l].length - 1) / 2) * 31]; let lines = '', nodes = ''; r.layers.forEach((L, l) => L.forEach((n, i) => { const [x, y] = pos(l, i), can = Expedition.can(l, i), cur = r.layer === l && r.at === i; for (const j of n.next) { const [a, b] = pos(l + 1, j); lines += `<line x1="${x}" y1="${y}" x2="${a}" y2="${b}" class="${cur ? 'go' : l < r.layer ? 'past' : ''}"/>`; } nodes += `<button class="node ${n.type} ${can ? 'can' : ''} ${cur ? 'cur' : ''} ${l <= r.layer && !cur ? 'past' : ''}" style="left:${x}%;top:${y}%" data-l="${l}" data-i="${i}" title="${NODE[n.type].desc}">${ic(NODE[n.type].icon)}<b>${NODE[n.type].name}</b></button>`; }));
+    let pend = ''; const p = r.pending, rc = k => `${ic(RELICS[k].icon)}<b>${RELICS[k].name}</b><p>${RELICS[k].desc}</p>`, tr = o => `<div class="row wrap c">${Object.entries(o).filter(e => e[1]).map(([t, n]) => `<span class="mini-u">${ic(t)}<b>+${n}</b></span>`).join('')}</div>`; if (p) { if (p.kind === 'event') { const E = EVENTS[p.id]; pend = `<div class="pend"><h3>${E.name}</h3><p>${E.text}</p><div class="acts c">${E.opts.map((o, i) => `<button class="btn ${i ? '' : 'blue'}" data-e="${i}" ${o.cond && !o.cond(Expedition) ? 'disabled' : ''}>${o.t}</button>`).join('')}</div></div>`; } else pend = `<div class="pend"><h3>${{ relic: '挑选一件遗物', camp: '营地休整，补充一批兵员', spoils: '战利品三选一' }[p.kind]}</h3><div class="cards">${p.opts.map((o, i) => `<button class="pc" data-c="${i}">${p.kind === 'relic' ? rc(o) : p.kind === 'camp' ? `${ic(Object.keys(o)[0])}<b>增援</b>${tr(o)}` : o.relic ? rc(o.relic) : o.spell ? `${ic(o.spell)}<b>${SPELLS[o.spell].name}</b><p>${SPELLS[o.spell].desc}</p>` : `${ic(Object.keys(o.troops)[0])}<b>援军</b>${tr(o.troops)}`}</button>`).join('')}</div></div>`; }
+    W.innerHTML = `<div class="map">${`<svg viewBox="0 0 100 100" preserveAspectRatio="none">${lines}</svg>`}${nodes}</div>${pend}<div class="run"><div><small>远征军</small><div class="row wrap">${Object.entries(r.army).map(([t, n]) => `<span class="mini-u">${ic(t)}<b>${n}</b></span>`).join('')}${Object.entries(r.spells).map(([t, n]) => `<span class="mini-u">${ic(t)}<b>${n}</b></span>`).join('')}</div></div><div><small>遗物 ${r.relics.length}</small><div class="row wrap">${r.relics.map(k => `<span class="mini-u r" title="${RELICS[k].name}：${RELICS[k].desc}">${ic(RELICS[k].icon)}</span>`).join('') || '<span class="mute">还没有</span>'}</div></div><button class="btn mini" id="ex-quit">放弃远征</button></div>`;
+    W.querySelectorAll('.node.can').forEach(e => { e.onclick = () => { SFX.click(); Expedition.enter(+e.dataset.l, +e.dataset.i); }; }); W.querySelectorAll('[data-c]').forEach(e => { e.onclick = () => Expedition.choose(+e.dataset.c); }); W.querySelectorAll('[data-e]').forEach(e => { e.onclick = () => Expedition.event(+e.dataset.e); }); this.$('ex-quit').onclick = () => this.confirm('放弃后本次远征的部队和遗物都会消失。确定吗？', () => { Expedition.abandon(); this.showExped(); });
+  },
+  showExpedScout(N, e) { this.closeAll(); Render.previewEnemy = e; Render.center(); this.show('scout'); const hz = N.hazard === 'storm' ? '雷暴：落雷会劈向登岛的部队' : N.hazard === 'fire' ? '陨火：火球会砸向登岛的部队' : ''; this.$('scout-info').innerHTML = this.scoutCard(e) + (hz ? `<p class="warn">${hz}</p>` : '') + (N.type === 'boss' ? '<p class="warn">熔心巨像守在大本营旁</p>' : ''); this.$('scout-acts').innerHTML = `<button class="btn" id="btn-back">返回航线图</button><button class="btn red big" id="btn-fight">登岛进攻</button>`; this.$('btn-back').onclick = () => { SFX.click(); this.showExped(); }; this.$('btn-fight').onclick = () => { SFX.click(); this.closeAll(); Expedition.fight(N, e); this.enterBattle(); }; this.sync(); },
 
   // ---------- 结算 ----------
   showResult(r) {
-    this.$('battle-hud').classList.add('hidden');
-    const panel = this.$('panel-result');
-    panel.classList.remove('hidden');
-    this.$('result-title').textContent = r.win ? '🎉 胜利！' : '💀 战败';
-    const used = Object.entries(r.usedTroops).map(([t, n]) => `${TROOPS[t].icon}×${n}`).join(' ') || '无';
-    this.$('result-content').innerHTML = `
-      <div class="result-stars">${'★'.repeat(r.stars)}${'☆'.repeat(3 - r.stars)}</div>
-      <div class="result-lines">
-        <div>摧毁 <b>${r.percent}%</b> (${r.reason})</div>
-        <div>掠夺 <span style="color:#ffe27a">🪙 ${fmt(r.lootGold)}</span> <span style="color:#f0a9f0">💧 ${fmt(r.lootElixir)}</span></div>
-        <div>奖杯 <b style="color:${r.trophyDelta >= 0 ? '#8be06a' : '#e05a4a'}">${r.trophyDelta >= 0 ? '+' : ''}${r.trophyDelta}</b> 🏆</div>
-        <div style="color:#9fb4cc;font-size:13px">消耗部队: ${used}</div>
-      </div>
-      <div class="center-row"><button class="act-btn" id="btn-back-home">返回村庄</button></div>`;
-    this.$('btn-back-home').onclick = () => {
-      SFX.click();
-      panel.classList.add('hidden');
-      Battle.exit();
-      this.updateHUD();
-      Main.focusCenter();
-    };
+    this.hide('battle-hud'); this.hide('panel-perk'); this.$('confirm-wrap').classList.add('hidden'); const w = this.$('panel-result'), it = (o, p = '') => Object.entries(o).filter(e => e[1]).map(([t, n]) => `<span class="mini-u">${ic(t)}<b>${p}${n}</b></span>`).join(''); let h; if (r.mode === 'night') h = `<div class="card res ${r.win ? 'win' : 'lose'}"><h2>${r.win ? '天亮了' : '防线失守'}</h2><p>${r.win ? `你守住了第 ${r.night} 夜` : `${r.reason || ''}，撑到第 ${r.wave + 1}/${r.waves} 波`}</p><div class="loot"><span>${ic('gold')}+${fmt(r.reward.gold)}</span><span>${ic('elixir')}+${fmt(r.reward.elixir)}</span>${r.reward.gems ? `<span>${ic('gems')}+${r.reward.gems}</span>` : ''}</div><p>消灭敌军 <b>${r.kills}</b></p><div class="acts c"><button class="btn gold big" id="btn-back-home">返回村庄</button></div></div>`;
+    else { const lost = {}; for (const t in r.usedTroops) { const n = r.usedTroops[t] - (r.back[t] || 0) - (r.saved?.[t] || 0); if (n > 0) lost[t] = n; } h = `<div class="card res ${r.win ? 'win' : 'lose'}"><h2>${r.cleared ? '登顶云端王座' : r.win ? '胜利' : r.mode === 'exped' ? '远征终止' : '战败'}</h2><div class="stars">${[0, 1, 2].map(i => `<i class="${i < r.stars ? 'on' : ''}" style="animation-delay:${0.25 + i * 0.28}s"></i>`).join('')}</div><p>摧毁 <b>${r.percent}%</b> · ${r.reason}${r.chains ? ` · 殉爆 <b>${r.chains}</b> 次` : ''}</p><div class="loot"><span>${ic('gold')}+${fmt(r.lootGold)}</span><span>${ic('elixir')}+${fmt(r.lootElixir)}</span>${r.mode === 'raid' ? `<span>${ic('trophy')}${r.trophyDelta >= 0 ? '+' : ''}${r.trophyDelta}</span>` : ''}${r.gems ? `<span>${ic('gems')}+${r.gems}</span>` : ''}</div><div class="split"><div><small>归队</small><div class="row wrap c">${it(r.back) || '—'}</div></div>${r.saved ? `<div><small>救回伤员</small><div class="row wrap c">${it(r.saved) || '—'}</div></div>` : ''}<div><small>阵亡</small><div class="row wrap c">${it(lost) || '—'}</div></div></div>${r.over && r.mode === 'exped' ? `<p>本次远征打下 ${r.runWins} 座岛</p>` : ''}<div class="acts c"><button class="btn gold big" id="btn-back-home">${r.mode === 'exped' && r.win && !r.cleared ? '继续航行' : '返回村庄'}</button></div></div>`; }
+    w.innerHTML = h; w.classList.remove('hidden'); this.$('btn-back-home').onclick = () => { SFX.click(); w.classList.add('hidden'); Battle.exit(); document.body.classList.remove('night'); World.setMood('day'); SFX.music('home'); Render.center(); this.updateHUD(); if (r.mode === 'exped' && r.win && !r.cleared) this.showExped(); this.sync(); };
+  },
+  renderSettings() {
+    const q = Render.qMode; this.$('settings-content').innerHTML = `<div class="set"><span>音乐音量</span><input id="music-volume" type="range" min="0" max="100" value="${R(SFX.musicVol * 100)}"></div><div class="set"><span>声音</span><button class="btn mini ${SFX.enabled ? 'blue' : ''}" id="btn-sound">${SFX.enabled ? '已开启' : '已静音'}</button></div><div class="set"><span>画质</span><div class="tabs" id="q-tabs"></div></div><h4>操作</h4><ul class="keys"><li>拖动地图，滚轮缩放，右键拖动或 Q / E 旋转视角</li><li>点选建筑后按住拖动，可以搬家</li><li>战斗中 1 2 3 释放英雄技能，F 集火，G 空投，H 选中英雄</li><li>训练时按住 Shift 点击，一次排 5 个</li></ul><div class="acts"><button class="btn" id="btn-demo">载入六本体验村庄</button><button class="btn" id="btn-restore">恢复原来的村庄</button></div><p class="mute">单机同人作品，非官方。模型、特效、音效与配乐均由代码生成。</p>`;
+    this.tabs('q-tabs', [['auto', '自动'], ['high', '高'], ['mid', '中'], ['low', '低']], q, k => { localStorage.setItem('clash_quality', k); Render.qMode = k; Render.setQuality(k === 'auto' ? 'high' : k); Render.warm = 0; Render.frameAvg = 16; this.renderSettings(); }); this.$('music-volume').oninput = e => SFX.setMusic(e.target.value / 100); this.$('btn-sound').onclick = () => { Game.state.soundOn = SFX.toggle(); Game.save(); this.renderSettings(); };
+    this.$('btn-demo').onclick = () => this.confirm('会先备份当前村庄，再载入全新的六本村庄。继续吗？', () => { try { localStorage.setItem('clash_village_original_backup', JSON.stringify(Game.state)); } catch { this.toast('备份失败，没有切换'); return; } Game.createVillage(); Game.save(); this.closeAll(); this.updateHUD(); this.toast('六本村庄已就绪，原村庄已备份'); }); this.$('btn-restore').onclick = () => { const raw = localStorage.getItem('clash_village_original_backup'); if (!raw) { this.toast('没有找到备份'); return; } this.confirm('用备份覆盖当前村庄？', () => { try { Game.state = JSON.parse(raw); Game.migrate(); } catch { this.toast('备份无法读取'); return; } Game.save(); this.closeAll(); this.updateHUD(); this.toast('已恢复原来的村庄'); }); };
   },
 };
